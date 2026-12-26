@@ -11,6 +11,7 @@
 *
 */
 
+use phpbb\tests\test_framework\database_fixture;
 use Symfony\Component\Yaml\Yaml;
 
 abstract class phpbb_database_test_case extends phpbb_test_case
@@ -48,6 +49,12 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 
 	private $shared_doctrine_db_in_use = false;
 
+	/** @var array<string, bool> Tables initialized by the current test's fixture or seed() calls */
+	private $initialized_tables = [];
+
+	/** @var array<string, bool> Tables populated via seed() during the current test */
+	private $seeded_tables = [];
+
 	/** @var phpbb_database_test_data_set|null */
 	protected $fixture_xml_data;
 
@@ -62,9 +69,15 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	/**
 	* Return the fixture dataset for this database test case.
 	*
+	* Override this method or attach #[database_fixture] attributes; defaults
+	* to an empty dataset when a test seeds rows inline via $this->seed().
+	*
 	* @return phpbb_database_test_data_set|array<string, array<int|string, mixed>>
 	*/
-	abstract protected function getDataSet();
+	protected function getDataSet()
+	{
+		return new phpbb_database_test_data_set();
+	}
 
 	/**
 	* @return array List of extensions that should be set up
@@ -165,6 +178,20 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	{
 		parent::tearDown();
 
+		if (!empty($this->seeded_tables) && self::$fixture_loader !== null)
+		{
+			$pdo = $this->get_connection_manager()->get_pdo();
+			if ($pdo !== null)
+			{
+				$cleanup_set = phpbb_database_test_data_set::from_array(
+					array_fill_keys(array_keys($this->seeded_tables), [])
+				);
+				self::$fixture_loader->execute($pdo, $cleanup_set);
+				$this->get_connection_manager(true)->post_setup_synchronisation($cleanup_set);
+			}
+			$this->seeded_tables = [];
+		}
+
 		$this->fixture_xml_data = null;
 		$this->active_db = null;
 		$this->active_doctrine_db = null;
@@ -232,11 +259,24 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	{
 		parent::setUp();
 
+		$this->initialized_tables = [];
+		$this->seeded_tables = [];
 		$pdo = $this->ensure_connected();
 		$raw_data_set = $this->getDataSet();
 		$data_set = is_array($raw_data_set)
 			? phpbb_database_test_data_set::from_array($raw_data_set)
 			: $raw_data_set;
+
+		$attribute_data_set = $this->resolve_attribute_fixtures();
+		if ($attribute_data_set !== null)
+		{
+			$data_set = $data_set->merge($attribute_data_set);
+		}
+
+		foreach ($data_set->get_table_names() as $table_name)
+		{
+			$this->initialized_tables[$table_name] = true;
+		}
 
 		$this->fixture_xml_data = $data_set;
 
@@ -247,6 +287,93 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 
 		self::$fixture_loader->execute($pdo, $data_set);
 		$this->get_connection_manager(true)->post_setup_synchronisation($data_set);
+	}
+
+	/**
+	* Seed one row or a list of rows into $table inside a test method.
+	*
+	* If $table was not already initialized by this test's fixture or an earlier
+	* seed() call, any leftover rows from previous tests are cleared first.
+	*
+	* @param string $table
+	* @param array<int|string, mixed> $rows Single associative row or list of rows
+	*/
+	public function seed(string $table, array $rows): void
+	{
+		$normalized_rows = (!empty($rows) && !array_is_list($rows)) ? [$rows] : $rows;
+		$data_set = phpbb_database_test_data_set::from_array([
+			$table => $normalized_rows,
+		]);
+
+		if (self::$fixture_loader === null)
+		{
+			self::$fixture_loader = new phpbb_database_fixture_loader();
+		}
+
+		$pdo = $this->ensure_connected();
+		if (!isset($this->initialized_tables[$table]))
+		{
+			self::$fixture_loader->execute($pdo, $data_set);
+			$this->initialized_tables[$table] = true;
+		}
+		else
+		{
+			self::$fixture_loader->insert($pdo, $data_set);
+		}
+
+		$this->seeded_tables[$table] = true;
+		$this->get_connection_manager(true)->post_setup_synchronisation($data_set);
+	}
+
+	/**
+	* Resolve any #[database_fixture] attributes on the test class or current method.
+	*/
+	private function resolve_attribute_fixtures(): ?phpbb_database_test_data_set
+	{
+		$reflection_class = new \ReflectionClass($this);
+		$attributes = $reflection_class->getAttributes(database_fixture::class);
+
+		$method_name = $this->name();
+		if ($method_name !== '' && $reflection_class->hasMethod($method_name))
+		{
+			$attributes = array_merge(
+				$attributes,
+				$reflection_class->getMethod($method_name)->getAttributes(database_fixture::class)
+			);
+		}
+
+		if (empty($attributes))
+		{
+			return null;
+		}
+
+		$class_file = $reflection_class->getFileName();
+		$base_dir = $class_file !== false ? dirname($class_file) : '';
+		$data_sets = [];
+
+		foreach ($attributes as $attribute)
+		{
+			$instance = $attribute->newInstance();
+			foreach ($instance->paths as $path)
+			{
+				$resolved_path = (!is_file($path) && $base_dir !== '')
+					? $base_dir . '/' . ltrim($path, '/')
+					: $path;
+
+				$data_sets[] = str_ends_with($resolved_path, '.php')
+					? $this->createFixtureDataSet($resolved_path)
+					: $this->createXMLDataSet($resolved_path);
+			}
+		}
+
+		if (empty($data_sets))
+		{
+			return null;
+		}
+
+		$first = array_shift($data_sets);
+
+		return empty($data_sets) ? $first : $first->merge(...$data_sets);
 	}
 
 	/**
