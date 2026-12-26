@@ -488,20 +488,19 @@ class phpbb_database_test_connection_manager
 	*/
 	public function post_setup_synchronisation(phpbb_database_test_data_set $data_set): void
 	{
-		$this->database_synchronisation($data_set->get_table_column_map());
+		$this->database_synchronisation($data_set->get_table_column_map(), $data_set);
 	}
 
 	/**
 	* Performs synchronisations on the database after a fixture has been loaded
 	*
-	* @param	array	$table_column_map		Array of tables/columns to synchronise
-	*											array(table1 => array(column1, column2))
-	*
-	* @return null
+	* @param array $table_column_map Array of tables/columns to synchronise
+	* @param phpbb_database_test_data_set|null $data_set Optional loaded dataset for direct sequence calculation
+	* @return void
 	*/
-	public function database_synchronisation($table_column_map)
+	public function database_synchronisation($table_column_map, ?phpbb_database_test_data_set $data_set = null)
 	{
-		if (!in_array($this->config['dbms'], ['phpbb\db\driver\oracle', 'phpbb\db\driver\postgres', 'phpbb\db\driver\sqlite3'], true))
+		if (empty($table_column_map) || !in_array($this->config['dbms'], ['phpbb\db\driver\oracle', 'phpbb\db\driver\postgres', 'phpbb\db\driver\sqlite3'], true))
 		{
 			return;
 		}
@@ -581,13 +580,25 @@ class phpbb_database_test_connection_manager
 
 					foreach ($this->postgres_sequence_columns[$table_name] as $column_name)
 					{
+						$seq_name = $this->pdo->quote($table_name . '_seq');
+
+						if ($data_set !== null)
+						{
+							$next_value = $data_set->get_next_sequence_value($table_name, $column_name);
+							if ($next_value === null)
+							{
+								continue;
+							}
+
+							$setval_queries[] = "SETVAL($seq_name, $next_value, false)";
+							continue;
+						}
+
 						// Skip sequences that weren't specified in a non-empty fixture
 						if (!empty($column_names) && !in_array($column_name, $column_names))
 						{
 							continue;
 						}
-
-						$seq_name = $this->pdo->quote($table_name . '_seq');
 
 						// The last parameter is false so that the system doesn't increment it again
 						$setval_queries[] = "SETVAL($seq_name, COALESCE((SELECT MAX($column_name) + 1 FROM $table_name), 1), false)";

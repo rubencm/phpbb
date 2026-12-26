@@ -261,10 +261,11 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	*/
 	public function createFixtureDataSet(string $path): phpbb_database_test_data_set
 	{
-		$cache_key = 'php:' . $path;
+		$canonical_path = realpath($path) ?: $path;
+		$cache_key = 'php:' . $canonical_path;
 		if (!isset(self::$fixture_data_sets[$cache_key]))
 		{
-			self::$fixture_data_sets[$cache_key] = phpbb_database_test_data_set::from_php_file($path);
+			self::$fixture_data_sets[$cache_key] = phpbb_database_test_data_set::from_php_file($canonical_path);
 		}
 
 		$this->fixture_xml_data = self::$fixture_data_sets[$cache_key];
@@ -293,10 +294,11 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	*/
 	public function createXMLDataSet($path): phpbb_database_test_data_set
 	{
-		$cache_key = 'xml:' . $path;
+		$canonical_path = realpath($path) ?: $path;
+		$cache_key = 'xml:' . $canonical_path;
 		if (!isset(self::$fixture_data_sets[$cache_key]))
 		{
-			self::$fixture_data_sets[$cache_key] = phpbb_database_test_data_set::from_xml_file($path);
+			self::$fixture_data_sets[$cache_key] = phpbb_database_test_data_set::from_xml_file($canonical_path);
 		}
 
 		$this->fixture_xml_data = self::$fixture_data_sets[$cache_key];
