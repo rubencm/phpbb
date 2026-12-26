@@ -77,6 +77,36 @@ class phpbb_database_fixture_loader
 	}
 
 	/**
+	* Insert dataset rows without clearing existing rows in the target tables.
+	*/
+	public function insert(\PDO $pdo, phpbb_database_test_data_set $data_set): void
+	{
+		$tables = $data_set->get_tables();
+		if (empty($tables))
+		{
+			return;
+		}
+
+		$driver = (string) $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
+		$is_mssql = in_array($driver, ['sqlsrv', 'dblib', 'odbc'], true);
+
+		$pdo->beginTransaction();
+		try
+		{
+			$this->insert_rows($pdo, $driver, $tables, $is_mssql);
+			$pdo->commit();
+		}
+		catch (\Throwable $e)
+		{
+			if ($pdo->inTransaction())
+			{
+				$pdo->rollBack();
+			}
+			throw $e;
+		}
+	}
+
+	/**
 	* Execute TRUNCATE TABLE followed by transactional batched INSERT on MSSQL.
 	*
 	* @param \PDO $pdo

@@ -367,6 +367,54 @@ class phpbb_database_test_data_set implements \IteratorAggregate
 	}
 
 	/**
+	* Return a new dataset combining this dataset with one or more additional datasets.
+	*/
+	public function merge(self ...$others): self
+	{
+		$merged = $this->tables;
+
+		foreach ($others as $other)
+		{
+			foreach ($other->tables as $table_name => $table_data)
+			{
+				if (!isset($merged[$table_name]))
+				{
+					$merged[$table_name] = $table_data;
+					continue;
+				}
+
+				$columns = $merged[$table_name]['columns'];
+				foreach ($table_data['columns'] as $column)
+				{
+					if (!in_array($column, $columns, true))
+					{
+						$columns[] = $column;
+					}
+				}
+
+				$combined_rows = array_merge($merged[$table_name]['rows'], $table_data['rows']);
+				$normalized_rows = [];
+				foreach ($combined_rows as $row)
+				{
+					$normalized_row = [];
+					foreach ($columns as $column)
+					{
+						$normalized_row[$column] = array_key_exists($column, $row) ? $row[$column] : null;
+					}
+					$normalized_rows[] = $normalized_row;
+				}
+
+				$merged[$table_name] = [
+					'columns'	=> $columns,
+					'rows'		=> $normalized_rows,
+				];
+			}
+		}
+
+		return new self($merged);
+	}
+
+	/**
 	* @return \ArrayIterator<string, array{columns: list<string>, rows: list<array<string, scalar|null>>}>
 	*/
 	public function getIterator(): \Traversable
