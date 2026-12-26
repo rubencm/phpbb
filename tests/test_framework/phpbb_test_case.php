@@ -28,7 +28,7 @@ class phpbb_test_case extends TestCase
 			'PHP_Token_Stream_CachingFactory' => ['cache'],
 
 			'phpbb_database_test_case' => [
-				'already_connected',
+				'loaded_schema_file',
 				'connection_manager',
 				'core_schema_file',
 				'fixture_loader',

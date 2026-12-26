@@ -15,7 +15,8 @@ use Symfony\Component\Yaml\Yaml;
 
 abstract class phpbb_database_test_case extends phpbb_test_case
 {
-	private static $already_connected;
+	/** @var string|null Schema file currently loaded into the test database */
+	private static $loaded_schema_file;
 
 	/** @var phpbb_database_test_connection_manager|null */
 	private static $connection_manager;
@@ -44,11 +45,8 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	/** @var phpbb_database_test_data_set|null */
 	protected $fixture_xml_data;
 
+	/** @var string|null */
 	protected static $schema_file;
-
-	protected static $phpbb_schema_copy;
-
-	protected static $install_schema_file;
 
 	/**
 	 * @var \Doctrine\DBAL\Connection[]
@@ -75,7 +73,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		global $phpbb_root_path, $phpEx;
 
 		$setup_extensions = static::setup_extensions();
-		self::$install_schema_file = __DIR__ . '/../../phpBB/install/schemas/schema.json';
 
 		if (empty($setup_extensions) && self::$core_schema_file !== null && file_exists(self::$core_schema_file))
 		{
@@ -106,8 +103,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 				self::$core_schema_file = self::$schema_file;
 			}
 		}
-
-		copy(self::$schema_file, self::$install_schema_file);
 
 		parent::setUpBeforeClass();
 	}
@@ -158,16 +153,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		}
 
 		return sha1(serialize([$table_prefix, $files, array_map('sha1_file', $paths)]));
-	}
-
-	public static function tearDownAfterClass(): void
-	{
-		if (file_exists(self::$install_schema_file))
-		{
-			unlink(self::$install_schema_file);
-		}
-
-		parent::tearDownAfterClass();
 	}
 
 	protected function tearDown(): void
@@ -350,7 +335,7 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	{
 		$manager = $this->get_connection_manager();
 
-		if (!self::$already_connected)
+		if (self::$loaded_schema_file === null || self::$loaded_schema_file !== self::$schema_file)
 		{
 			if (self::$shared_db !== null)
 			{
@@ -367,10 +352,10 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 			$manager->connect();
 			$db = $this->new_dbal();
 			$doctrine = $this->new_doctrine_dbal();
-			$manager->load_schema($db, $doctrine);
+			$manager->load_schema($db, $doctrine, self::$schema_file);
 			$this->shared_db_in_use = false;
 			$this->shared_doctrine_db_in_use = false;
-			self::$already_connected = true;
+			self::$loaded_schema_file = self::$schema_file;
 		}
 		else if ($manager->get_pdo() === null)
 		{
