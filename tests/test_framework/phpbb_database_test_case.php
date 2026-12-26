@@ -31,12 +31,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	/** @var array<string, phpbb_database_test_data_set> */
 	private static $fixture_data_sets = [];
 
-	/** @var \phpbb\db\driver\driver_interface|null */
-	private static $shared_db;
-
-	/** @var \Doctrine\DBAL\Connection|null */
-	private static $shared_doctrine_db;
-
 	/** @var \phpbb\db\driver\driver_interface|null Primary DBAL connection for the current test */
 	private $active_db;
 
@@ -44,10 +38,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	private $active_doctrine_db;
 
 	private $db_connections = [];
-
-	private $shared_db_in_use = false;
-
-	private $shared_doctrine_db_in_use = false;
 
 	/** @var array<string, bool> Tables initialized by the current test's fixture or seed() calls */
 	private $initialized_tables = [];
@@ -195,47 +185,8 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		$this->fixture_xml_data = null;
 		$this->active_db = null;
 		$this->active_doctrine_db = null;
-		$this->shared_db_in_use = false;
-		$this->shared_doctrine_db_in_use = false;
 
-		if (self::$shared_db !== null)
-		{
-			if (!self::$shared_db->get_db_connect_id() || self::$shared_db->transaction || self::$shared_db->transactions > 0 || self::$shared_db->sql_error_triggered)
-			{
-				if (self::$shared_db->transaction || self::$shared_db->transactions > 0)
-				{
-					@self::$shared_db->sql_transaction('rollback');
-				}
-				@self::$shared_db->sql_close();
-				self::$shared_db = null;
-			}
-			else
-			{
-				self::$shared_db->sql_return_on_error(false);
-				self::$shared_db->num_queries = [
-					'cached'	=> 0,
-					'normal'	=> 0,
-					'total'		=> 0,
-				];
-				self::$shared_db->sql_time = 0;
-				self::$shared_db->open_queries = [];
-			}
-		}
-
-		if (self::$shared_doctrine_db !== null && self::$shared_doctrine_db->isTransactionActive())
-		{
-			try
-			{
-				self::$shared_doctrine_db->rollBack();
-			}
-			catch (\Throwable $e)
-			{
-			}
-			self::$shared_doctrine_db->close();
-			self::$shared_doctrine_db = null;
-		}
-
-		// Close any extra database connections opened during this test
+		// Close all database connections opened during this test
 		if (!empty($this->db_connections))
 		{
 			foreach ($this->db_connections as $db)
@@ -474,24 +425,17 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 
 		if (self::$loaded_schema_file === null || self::$loaded_schema_file !== self::$schema_file)
 		{
-			if (self::$shared_db !== null)
-			{
-				@self::$shared_db->sql_close();
-				self::$shared_db = null;
-			}
-			if (self::$shared_doctrine_db !== null)
-			{
-				self::$shared_doctrine_db->close();
-				self::$shared_doctrine_db = null;
-			}
-
 			$manager->recreate_db();
 			$manager->connect();
 			$db = $this->new_dbal();
 			$doctrine = $this->new_doctrine_dbal();
 			$manager->load_schema($db, $doctrine, self::$schema_file);
-			$this->shared_db_in_use = false;
-			$this->shared_doctrine_db_in_use = false;
+			$db->sql_close();
+			$doctrine->close();
+			$this->db_connections = [];
+			$this->db_connections_doctrine = [];
+			$this->active_db = null;
+			$this->active_doctrine_db = null;
 			self::$loaded_schema_file = self::$schema_file;
 		}
 		else if ($manager->get_pdo() === null)
@@ -536,22 +480,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	{
 		$config = $this->get_database_config();
 
-		// SQLite3 holds file-level read locks until unfreed SQLite3Result cursors are closed in tearDown()
-		if (strpos($config['dbms'], 'sqlite3') === false && !$this->shared_db_in_use)
-		{
-			if (self::$shared_db === null || !self::$shared_db->get_db_connect_id())
-			{
-				/** @var \phpbb\db\driver\driver_interface $shared_db */
-				$shared_db = new $config['dbms']();
-				$shared_db->sql_connect($config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
-				self::$shared_db = $shared_db;
-			}
-
-			$this->shared_db_in_use = true;
-			$this->active_db ??= self::$shared_db;
-			return self::$shared_db;
-		}
-
 		/** @var \phpbb\db\driver\driver_interface $db */
 		$db = new $config['dbms']();
 		$db->sql_connect($config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
@@ -565,18 +493,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	public function new_doctrine_dbal(): \Doctrine\DBAL\Connection
 	{
 		$config = $this->get_database_config();
-
-		if (strpos($config['dbms'], 'sqlite3') === false && !$this->shared_doctrine_db_in_use)
-		{
-			if (self::$shared_doctrine_db === null)
-			{
-				self::$shared_doctrine_db = \phpbb\db\doctrine\connection_factory::get_connection_from_params($config['dbms'], $config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
-			}
-
-			$this->shared_doctrine_db_in_use = true;
-			$this->active_doctrine_db ??= self::$shared_doctrine_db;
-			return self::$shared_doctrine_db;
-		}
 
 		$db = \phpbb\db\doctrine\connection_factory::get_connection_from_params($config['dbms'], $config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
 		$this->db_connections_doctrine[] = $db;
