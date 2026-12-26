@@ -36,6 +36,12 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	/** @var \Doctrine\DBAL\Connection|null */
 	private static $shared_doctrine_db;
 
+	/** @var \phpbb\db\driver\driver_interface|null Primary DBAL connection for the current test */
+	private $active_db;
+
+	/** @var \Doctrine\DBAL\Connection|null Primary Doctrine connection for the current test */
+	private $active_doctrine_db;
+
 	private $db_connections = [];
 
 	private $shared_db_in_use = false;
@@ -160,6 +166,8 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		parent::tearDown();
 
 		$this->fixture_xml_data = null;
+		$this->active_db = null;
+		$this->active_doctrine_db = null;
 		$this->shared_db_in_use = false;
 		$this->shared_doctrine_db_in_use = false;
 
@@ -370,10 +378,38 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		return $pdo;
 	}
 
+	/**
+	* Return the primary phpBB DBAL connection for the current test,
+	* reusing it across helpers and assertions within the same test.
+	*/
+	public function get_db(): \phpbb\db\driver\driver_interface
+	{
+		if ($this->active_db !== null && $this->active_db->get_db_connect_id() && !$this->active_db->sql_error_triggered)
+		{
+			return $this->active_db;
+		}
+
+		return $this->new_dbal();
+	}
+
+	/**
+	* Return the primary Doctrine DBAL connection for the current test.
+	*/
+	public function get_doctrine_db(): \Doctrine\DBAL\Connection
+	{
+		if ($this->active_doctrine_db !== null)
+		{
+			return $this->active_doctrine_db;
+		}
+
+		return $this->new_doctrine_dbal();
+	}
+
 	public function new_dbal() : \phpbb\db\driver\driver_interface
 	{
 		$config = $this->get_database_config();
 
+		// SQLite3 holds file-level read locks until unfreed SQLite3Result cursors are closed in tearDown()
 		if (strpos($config['dbms'], 'sqlite3') === false && !$this->shared_db_in_use)
 		{
 			if (self::$shared_db === null || !self::$shared_db->get_db_connect_id())
@@ -385,6 +421,7 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 			}
 
 			$this->shared_db_in_use = true;
+			$this->active_db ??= self::$shared_db;
 			return self::$shared_db;
 		}
 
@@ -393,6 +430,7 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		$db->sql_connect($config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
 
 		$this->db_connections[] = $db;
+		$this->active_db ??= $db;
 
 		return $db;
 	}
@@ -409,24 +447,127 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 			}
 
 			$this->shared_doctrine_db_in_use = true;
+			$this->active_doctrine_db ??= self::$shared_doctrine_db;
 			return self::$shared_doctrine_db;
 		}
 
 		$db = \phpbb\db\doctrine\connection_factory::get_connection_from_params($config['dbms'], $config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
 		$this->db_connections_doctrine[] = $db;
+		$this->active_doctrine_db ??= $db;
 
 		return $db;
 	}
 
 	public function assertSqlResultEquals($expected, $sql, $message = '')
 	{
-		$db = $this->new_dbal();
+		$db = $this->get_db();
 
 		$result = $db->sql_query($sql);
 		$rows = $db->sql_fetchrowset($result);
 		$db->sql_freeresult($result);
 
 		$this->assertEquals($expected, $rows, $message);
+	}
+
+	/**
+	* Assert that at least one row matching $criteria exists in $table.
+	*
+	* @param string $table
+	* @param array<string, scalar|null> $criteria
+	* @param string $message
+	*/
+	public function assertDatabaseHas(string $table, array $criteria, string $message = ''): void
+	{
+		$count = $this->count_database_rows($table, $criteria);
+		$default_message = sprintf(
+			'Failed asserting that table "%s" contains a row matching %s.',
+			$table,
+			json_encode($criteria)
+		);
+
+		$this->assertGreaterThan(0, $count, $message !== '' ? $message : $default_message);
+	}
+
+	/**
+	* Assert that no row matching $criteria exists in $table.
+	*
+	* @param string $table
+	* @param array<string, scalar|null> $criteria
+	* @param string $message
+	*/
+	public function assertDatabaseMissing(string $table, array $criteria, string $message = ''): void
+	{
+		$count = $this->count_database_rows($table, $criteria);
+		$default_message = sprintf(
+			'Failed asserting that table "%s" does not contain a row matching %s.',
+			$table,
+			json_encode($criteria)
+		);
+
+		$this->assertSame(0, $count, $message !== '' ? $message : $default_message);
+	}
+
+	/**
+	* Assert that $table contains exactly $expected rows (optionally filtered by $criteria).
+	*
+	* @param string $table
+	* @param int $expected
+	* @param array<string, scalar|null> $criteria
+	* @param string $message
+	*/
+	public function assertDatabaseRowCount(string $table, int $expected, array $criteria = [], string $message = ''): void
+	{
+		$actual = $this->count_database_rows($table, $criteria);
+		$default_message = sprintf(
+			'Failed asserting that table "%s" contains %d row(s); found %d.',
+			$table,
+			$expected,
+			$actual
+		);
+
+		$this->assertSame($expected, $actual, $message !== '' ? $message : $default_message);
+	}
+
+	/**
+	* Count rows in $table matching optional column => value criteria.
+	*
+	* @param string $table
+	* @param array<string, scalar|null> $criteria
+	*/
+	private function count_database_rows(string $table, array $criteria = []): int
+	{
+		$db = $this->get_db();
+		$conditions = [];
+		$non_null = [];
+
+		foreach ($criteria as $column => $value)
+		{
+			if ($value === null)
+			{
+				$conditions[] = $column . ' IS NULL';
+			}
+			else
+			{
+				$non_null[$column] = $value;
+			}
+		}
+
+		if (!empty($non_null))
+		{
+			$conditions[] = $db->sql_build_array('SELECT', $non_null);
+		}
+
+		$sql = 'SELECT COUNT(*) AS row_count FROM ' . $table;
+		if (!empty($conditions))
+		{
+			$sql .= ' WHERE ' . implode(' AND ', $conditions);
+		}
+
+		$result = $db->sql_query($sql);
+		$count = (int) $db->sql_fetchfield('row_count');
+		$db->sql_freeresult($result);
+
+		return $count;
 	}
 
 	protected function create_connection_manager($config)
