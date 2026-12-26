@@ -337,6 +337,36 @@ class phpbb_database_test_data_set implements \IteratorAggregate
 	}
 
 	/**
+	* Compute the next sequence value for a table column from the dataset rows,
+	* or return null if a non-empty dataset omits the sequence column.
+	*/
+	public function get_next_sequence_value(string $table_name, string $column_name): ?int
+	{
+		$rows = $this->get_table_rows($table_name);
+		if (empty($rows))
+		{
+			return 1;
+		}
+
+		if (!in_array($column_name, $this->get_table_columns($table_name), true))
+		{
+			return null;
+		}
+
+		$max_value = 0;
+		foreach ($rows as $row)
+		{
+			$value = $row[$column_name] ?? null;
+			if ($value !== null && is_numeric($value))
+			{
+				$max_value = max($max_value, (int) $value);
+			}
+		}
+
+		return $max_value + 1;
+	}
+
+	/**
 	* @return \ArrayIterator<string, array{columns: list<string>, rows: list<array<string, scalar|null>>}>
 	*/
 	public function getIterator(): \Traversable
