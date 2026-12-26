@@ -73,7 +73,7 @@ XML;
 		try
 		{
 			$data_set = phpbb_database_test_data_set::from_xml_file($tmp_file);
-			$this->assertSame(['phpbb_config', 'phpbb_empty'], $data_set->getTableNames());
+			$this->assertSame(['phpbb_config', 'phpbb_empty'], $data_set->get_table_names());
 			$this->assertSame(['config_name', 'config_value'], $data_set->get_table_columns('phpbb_config'));
 			$this->assertSame([
 				['config_name' => 'board_name', 'config_value' => 'phpBB'],

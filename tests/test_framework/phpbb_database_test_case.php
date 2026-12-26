@@ -45,9 +45,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	/** @var array<string, bool> Tables populated via seed() during the current test */
 	private $seeded_tables = [];
 
-	/** @var phpbb_database_test_data_set|null */
-	protected $fixture_xml_data;
-
 	/** @var string|null */
 	protected static $schema_file;
 
@@ -182,7 +179,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 			$this->seeded_tables = [];
 		}
 
-		$this->fixture_xml_data = null;
 		$this->active_db = null;
 		$this->active_doctrine_db = null;
 
@@ -228,8 +224,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		{
 			$this->initialized_tables[$table_name] = true;
 		}
-
-		$this->fixture_xml_data = $data_set;
 
 		if (self::$fixture_loader === null)
 		{
@@ -354,9 +348,7 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 			self::$fixture_data_sets[$cache_key] = phpbb_database_test_data_set::from_php_file($canonical_path);
 		}
 
-		$this->fixture_xml_data = self::$fixture_data_sets[$cache_key];
-
-		return $this->fixture_xml_data;
+		return self::$fixture_data_sets[$cache_key];
 	}
 
 	/**
@@ -367,9 +359,7 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	*/
 	public function createArrayDataSet(array $data): phpbb_database_test_data_set
 	{
-		$this->fixture_xml_data = phpbb_database_test_data_set::from_array($data);
-
-		return $this->fixture_xml_data;
+		return phpbb_database_test_data_set::from_array($data);
 	}
 
 	/**
@@ -387,9 +377,7 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 			self::$fixture_data_sets[$cache_key] = phpbb_database_test_data_set::from_xml_file($canonical_path);
 		}
 
-		$this->fixture_xml_data = self::$fixture_data_sets[$cache_key];
-
-		return $this->fixture_xml_data;
+		return self::$fixture_data_sets[$cache_key];
 	}
 
 	public function get_database_config()
@@ -408,7 +396,7 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	{
 		if (self::$connection_manager === null)
 		{
-			self::$connection_manager = $this->create_connection_manager($this->get_database_config());
+			self::$connection_manager = new phpbb_database_test_connection_manager($this->get_database_config());
 		}
 
 		if ($connect && self::$connection_manager->get_pdo() === null)
@@ -427,14 +415,10 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		{
 			$manager->recreate_db();
 			$manager->connect();
-			$db = $this->new_dbal();
 			$doctrine = $this->new_doctrine_dbal();
-			$manager->load_schema($db, $doctrine, self::$schema_file);
-			$db->sql_close();
+			$manager->load_schema($doctrine, self::$schema_file);
 			$doctrine->close();
-			$this->db_connections = [];
 			$this->db_connections_doctrine = [];
-			$this->active_db = null;
 			$this->active_doctrine_db = null;
 			self::$loaded_schema_file = self::$schema_file;
 		}
@@ -611,11 +595,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		$db->sql_freeresult($result);
 
 		return $count;
-	}
-
-	protected function create_connection_manager($config)
-	{
-		return new phpbb_database_test_connection_manager($config);
 	}
 
 	/** array_diff() does not corretly compare multidimensionsl arrays

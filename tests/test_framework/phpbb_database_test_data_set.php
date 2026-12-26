@@ -12,11 +12,9 @@
 */
 
 /**
-* Native database test fixture dataset replacing PHPUnit\DbUnit datasets.
-*
-* @implements \IteratorAggregate<string, array{columns: list<string>, rows: list<array<string, scalar|null>>}>
+* Native database test fixture dataset.
 */
-class phpbb_database_test_data_set implements \IteratorAggregate
+class phpbb_database_test_data_set
 {
 	/**
 	* @var array<string, array{columns: list<string>, rows: list<array<string, scalar|null>>}>
@@ -53,25 +51,8 @@ class phpbb_database_test_data_set implements \IteratorAggregate
 				throw new \InvalidArgumentException("Table definition for '{$table_name}' must be an array.");
 			}
 
-			if (array_key_exists('columns', $table_def) && array_key_exists('rows', $table_def)
-				&& is_array($table_def['columns']) && is_array($table_def['rows']))
-			{
-				$raw_columns = array_values(array_map('strval', $table_def['columns']));
-				$raw_rows = $table_def['rows'];
-			}
-			else
-			{
-				$raw_columns = [];
-				$raw_rows = $table_def;
-			}
-
 			$column_set = [];
-			foreach ($raw_columns as $column)
-			{
-				$column_set[$column] = true;
-			}
-
-			foreach ($raw_rows as $row)
+			foreach ($table_def as $row)
 			{
 				if (!is_array($row))
 				{
@@ -85,24 +66,10 @@ class phpbb_database_test_data_set implements \IteratorAggregate
 			}
 
 			$columns = array_keys($column_set);
-			$normalized_rows = [];
-
-			foreach ($raw_rows as $row)
-			{
-				/** @var array<string, scalar|null> $normalized_row */
-				$normalized_row = [];
-				foreach ($columns as $column)
-				{
-					/** @var scalar|null $cell */
-					$cell = array_key_exists($column, $row) ? $row[$column] : null;
-					$normalized_row[$column] = $cell;
-				}
-				$normalized_rows[] = $normalized_row;
-			}
 
 			$tables[$table_name] = [
 				'columns'	=> $columns,
-				'rows'		=> $normalized_rows,
+				'rows'		=> self::normalize_rows($columns, $table_def),
 			];
 		}
 
@@ -248,20 +215,9 @@ class phpbb_database_test_data_set implements \IteratorAggregate
 		$tables = [];
 		foreach ($table_columns as $table_name => $columns)
 		{
-			$normalized_rows = [];
-			foreach ($table_rows[$table_name] as $row)
-			{
-				$normalized_row = [];
-				foreach ($columns as $column)
-				{
-					$normalized_row[$column] = array_key_exists($column, $row) ? $row[$column] : null;
-				}
-				$normalized_rows[] = $normalized_row;
-			}
-
 			$tables[$table_name] = [
 				'columns'	=> $columns,
-				'rows'		=> $normalized_rows,
+				'rows'		=> self::normalize_rows($columns, $table_rows[$table_name]),
 			];
 		}
 
@@ -274,16 +230,6 @@ class phpbb_database_test_data_set implements \IteratorAggregate
 	public function get_table_names(): array
 	{
 		return array_keys($this->tables);
-	}
-
-	/**
-	* Backward-compatible alias for DbUnit IDataSet::getTableNames().
-	*
-	* @return list<string>
-	*/
-	public function getTableNames(): array
-	{
-		return $this->get_table_names();
 	}
 
 	/**
@@ -392,21 +338,9 @@ class phpbb_database_test_data_set implements \IteratorAggregate
 					}
 				}
 
-				$combined_rows = array_merge($merged[$table_name]['rows'], $table_data['rows']);
-				$normalized_rows = [];
-				foreach ($combined_rows as $row)
-				{
-					$normalized_row = [];
-					foreach ($columns as $column)
-					{
-						$normalized_row[$column] = array_key_exists($column, $row) ? $row[$column] : null;
-					}
-					$normalized_rows[] = $normalized_row;
-				}
-
 				$merged[$table_name] = [
 					'columns'	=> $columns,
-					'rows'		=> $normalized_rows,
+					'rows'		=> self::normalize_rows($columns, array_merge($merged[$table_name]['rows'], $table_data['rows'])),
 				];
 			}
 		}
@@ -415,10 +349,29 @@ class phpbb_database_test_data_set implements \IteratorAggregate
 	}
 
 	/**
-	* @return \ArrayIterator<string, array{columns: list<string>, rows: list<array<string, scalar|null>>}>
+	* Pad each row so every table column key is present (defaulting missing columns to null).
+	*
+	* @param list<string> $columns
+	* @param array<int|string, array<int|string, mixed>> $rows
+	* @return list<array<string, scalar|null>>
 	*/
-	public function getIterator(): \Traversable
+	private static function normalize_rows(array $columns, array $rows): array
 	{
-		return new \ArrayIterator($this->tables);
+		$normalized_rows = [];
+
+		foreach ($rows as $row)
+		{
+			/** @var array<string, scalar|null> $normalized_row */
+			$normalized_row = [];
+			foreach ($columns as $column)
+			{
+				/** @var scalar|null $cell */
+				$cell = array_key_exists($column, $row) ? $row[$column] : null;
+				$normalized_row[$column] = $cell;
+			}
+			$normalized_rows[] = $normalized_row;
+		}
+
+		return $normalized_rows;
 	}
 }

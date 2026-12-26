@@ -119,13 +119,6 @@ class phpbb_database_test_connection_manager
 			break;
 		}
 
-		// These require different connection strings on the phpBB side than they do in PDO
-		// so you must provide a DSN string for ODBC separately
-		if (!empty($this->config['custom_dsn']) && $this->config['dbms'] == 'phpbb\db\driver\mssql')
-		{
-			$dsn = 'odbc:' . $this->config['custom_dsn'];
-		}
-
 		try
 		{
 			$this->pdo = new PDO($dsn, $this->config['dbuser'], $this->config['dbpasswd']);
@@ -172,12 +165,12 @@ class phpbb_database_test_connection_manager
 	/**
 	* Load the phpBB database schema into the database
 	*/
-	public function load_schema($db, \Doctrine\DBAL\Connection $doctrine_dbal, ?string $schema_file = null)
+	public function load_schema(\Doctrine\DBAL\Connection $doctrine_dbal, ?string $schema_file = null)
 	{
 		$this->ensure_connected(__METHOD__);
 
 		$directory = __DIR__ . '/../../phpBB/install/schemas/';
-		$this->load_schema_from_file($directory, $db, $doctrine_dbal, $schema_file);
+		$this->load_schema_from_file($directory, $doctrine_dbal, $schema_file);
 	}
 
 	/**
@@ -222,7 +215,6 @@ class phpbb_database_test_connection_manager
 				$this->purge_extras();
 			break;
 
-			case 'phpbb\db\driver\mssql':
 			case 'phpbb\db\driver\mssqlnative':
 				$this->connect();
 				// Drop all tables
@@ -281,7 +273,6 @@ class phpbb_database_test_connection_manager
 						AND name <> "sqlite_sequence"';
 			break;
 
-			case 'phpbb\db\driver\mssql':
 			case 'phpbb\db\driver\mssql_odbc':
 			case 'phpbb\db\driver\mssqlnative':
 				$sql = "SELECT name
@@ -326,22 +317,13 @@ class phpbb_database_test_connection_manager
 	* Compile the correct schema filename (as per create_schema_files) and
 	* load it into the database.
 	*/
-	protected function load_schema_from_file($directory, \phpbb\db\driver\driver_interface $db, \Doctrine\DBAL\Connection $doctrine, ?string $schema_file = null)
+	protected function load_schema_from_file($directory, \Doctrine\DBAL\Connection $doctrine, ?string $schema_file = null)
 	{
 		global $table_prefix;
 
 		$this->postgres_sequence_columns = null;
 
 		$schema = $this->dbms['SCHEMA'];
-
-		if ($this->config['dbms'] == 'phpbb\db\driver\mysql')
-		{
-			$sth = $this->pdo->query('SELECT VERSION() AS version');
-			$row = $sth->fetch(PDO::FETCH_ASSOC);
-
-			$schema .= '_41';
-		}
-
 		$filename = $directory . $schema . '_schema.sql';
 
 		if (file_exists($filename))
@@ -394,11 +376,6 @@ class phpbb_database_test_connection_manager
 				'SCHEMA'		=> 'mysql_41',
 				'DELIM'			=> ';',
 				'PDO'			=> 'mysql',
-			),
-			'phpbb\db\driver\mssql'		=> array(
-				'SCHEMA'		=> 'mssql',
-				'DELIM'			=> 'GO',
-				'PDO'			=> 'odbc',
 			),
 			'phpbb\db\driver\mssql_odbc'=>	array(
 				'SCHEMA'		=> 'mssql',

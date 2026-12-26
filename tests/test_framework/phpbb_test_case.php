@@ -33,8 +33,6 @@ class phpbb_test_case extends TestCase
 				'core_schema_file',
 				'fixture_loader',
 				'fixture_data_sets',
-				'shared_db',
-				'shared_doctrine_db',
 			],
 		]);
 	}
