@@ -11,30 +11,38 @@
 *
 */
 
-use PHPUnit\DbUnit\TestCase;
 use Symfony\Component\Yaml\Yaml;
 
-abstract class phpbb_database_test_case extends TestCase
+abstract class phpbb_database_test_case extends phpbb_test_case
 {
 	private static $already_connected;
 
 	/** @var phpbb_database_test_connection_manager|null */
 	private static $connection_manager;
 
-	/** @var array<string, list<string>>|null Cached MSSQL identity columns indexed by table name */
-	private static $mssql_identity_columns;
-
 	/** @var string|null Cached core migration schema file path */
 	private static $core_schema_file;
 
+	/** @var phpbb_database_fixture_loader|null */
+	private static $fixture_loader;
+
+	/** @var array<string, phpbb_database_test_data_set> */
+	private static $fixture_data_sets = [];
+
+	/** @var \phpbb\db\driver\driver_interface|null */
+	private static $shared_db;
+
+	/** @var \Doctrine\DBAL\Connection|null */
+	private static $shared_doctrine_db;
+
 	private $db_connections = [];
 
-	protected $test_case_helpers;
+	private $shared_db_in_use = false;
 
+	private $shared_doctrine_db_in_use = false;
+
+	/** @var phpbb_database_test_data_set|null */
 	protected $fixture_xml_data;
-
-	/** @var array<string, PHPUnit\DbUnit\DataSet\DefaultDataSet|PHPUnit\DbUnit\DataSet\XmlDataSet> */
-	private $xml_data_sets = [];
 
 	protected static $schema_file;
 
@@ -46,6 +54,13 @@ abstract class phpbb_database_test_case extends TestCase
 	 * @var \Doctrine\DBAL\Connection[]
 	 */
 	private $db_connections_doctrine = [];
+
+	/**
+	* Return the fixture dataset for this database test case.
+	*
+	* @return phpbb_database_test_data_set|array<string, array<int|string, mixed>>
+	*/
+	abstract protected function getDataSet();
 
 	/**
 	* @return array List of extensions that should be set up
@@ -159,10 +174,48 @@ abstract class phpbb_database_test_case extends TestCase
 	{
 		parent::tearDown();
 
-		$this->xml_data_sets = [];
 		$this->fixture_xml_data = null;
+		$this->shared_db_in_use = false;
+		$this->shared_doctrine_db_in_use = false;
 
-		// Close all database connections from this test
+		if (self::$shared_db !== null)
+		{
+			if (!self::$shared_db->get_db_connect_id() || self::$shared_db->transaction || self::$shared_db->transactions > 0 || self::$shared_db->sql_error_triggered)
+			{
+				if (self::$shared_db->transaction || self::$shared_db->transactions > 0)
+				{
+					@self::$shared_db->sql_transaction('rollback');
+				}
+				@self::$shared_db->sql_close();
+				self::$shared_db = null;
+			}
+			else
+			{
+				self::$shared_db->sql_return_on_error(false);
+				self::$shared_db->num_queries = [
+					'cached'	=> 0,
+					'normal'	=> 0,
+					'total'		=> 0,
+				];
+				self::$shared_db->sql_time = 0;
+				self::$shared_db->open_queries = [];
+			}
+		}
+
+		if (self::$shared_doctrine_db !== null && self::$shared_doctrine_db->isTransactionActive())
+		{
+			try
+			{
+				self::$shared_doctrine_db->rollBack();
+			}
+			catch (\Throwable $e)
+			{
+			}
+			self::$shared_doctrine_db->close();
+			self::$shared_doctrine_db = null;
+		}
+
+		// Close any extra database connections opened during this test
 		if (!empty($this->db_connections))
 		{
 			foreach ($this->db_connections as $db)
@@ -186,22 +239,21 @@ abstract class phpbb_database_test_case extends TestCase
 	{
 		parent::setUp();
 
-		$this->setBackupStaticPropertiesExcludeList([
-			'SebastianBergmann\CodeCoverage\CodeCoverage' => ['instance'],
-			'SebastianBergmann\CodeCoverage\Filter' => ['instance'],
-			'SebastianBergmann\CodeCoverage\Util' => ['ignoredLines', 'templateMethods'],
-			'SebastianBergmann\Timer\Timer' => ['startTimes'],
-			'PHP_Token_Stream' => ['customTokens'],
-			'PHP_Token_Stream_CachingFactory' => ['cache'],
+		$pdo = $this->ensure_connected();
+		$raw_data_set = $this->getDataSet();
+		$data_set = is_array($raw_data_set)
+			? phpbb_database_test_data_set::from_array($raw_data_set)
+			: $raw_data_set;
 
-			'phpbb_database_test_case' => ['already_connected', 'connection_manager', 'mssql_identity_columns', 'core_schema_file'],
-		]);
+		$this->fixture_xml_data = $data_set;
 
-		// Resynchronise tables if a fixture was loaded
-		if (isset($this->fixture_xml_data))
+		if (self::$fixture_loader === null)
 		{
-			$this->get_connection_manager(true)->post_setup_synchronisation($this->fixture_xml_data);
+			self::$fixture_loader = new phpbb_database_fixture_loader();
 		}
+
+		self::$fixture_loader->execute($pdo, $data_set);
+		$this->get_connection_manager(true)->post_setup_synchronisation($data_set);
 	}
 
 	/**
@@ -217,100 +269,54 @@ abstract class phpbb_database_test_case extends TestCase
 	}
 
 	/**
-	 * Create xml data set for insertion into database
-	 *
-	 * @param string $path Path to fixture XML
-	 * @return PHPUnit\DbUnit\DataSet\DefaultDataSet|PHPUnit\DbUnit\DataSet\XmlDataSet
-	 */
-	public function createXMLDataSet($path)
+	* Create a dataset from a PHP fixture file returning an array.
+	*
+	* @param string $path Path to PHP fixture file
+	* @return phpbb_database_test_data_set
+	*/
+	public function createFixtureDataSet(string $path): phpbb_database_test_data_set
 	{
-		if (isset($this->xml_data_sets[$path]))
+		$cache_key = 'php:' . $path;
+		if (!isset(self::$fixture_data_sets[$cache_key]))
 		{
-			$this->fixture_xml_data = $this->xml_data_sets[$path];
-			return $this->fixture_xml_data;
+			self::$fixture_data_sets[$cache_key] = phpbb_database_test_data_set::from_php_file($path);
 		}
 
-		$this->fixture_xml_data = parent::createXMLDataSet($path);
-
-		// Extend XML data set on MSSQL
-		if (strpos($this->get_database_config()['dbms'], 'mssql') !== false)
-		{
-			$pdo = $this->get_connection_manager(true)->get_pdo();
-
-			$newXmlData = new PHPUnit\DbUnit\DataSet\DefaultDataSet([]);
-			foreach ($this->fixture_xml_data as $key => $value)
-			{
-				/** @var PHPUnit\DbUnit\DataSet\DefaultTableMetaData $tableMetaData */
-				$tableMetaData = $value->getTableMetaData();
-				$columns = $tableMetaData->getColumns();
-				$primaryKeys = $tableMetaData->getPrimaryKeys();
-
-				$identity_columns = $this->get_mssql_identity_columns($pdo, $key);
-				$has_default_identity = false;
-				$add_primary_keys = false;
-
-				// Iterate over identity columns to check for missing primary
-				// keys in data set and special identity column 'mssqlindex'
-				// that might have been added when no default identity column
-				// exists in the current table.
-				foreach ($identity_columns as $identity_column)
-				{
-					if (in_array($identity_column, $columns) && !in_array($identity_column, $primaryKeys))
-					{
-						$primaryKeys[] = $identity_column;
-						$add_primary_keys = true;
-					}
-
-					if ($identity_column === 'mssqlindex')
-					{
-						$has_default_identity = true;
-						break;
-					}
-				}
-
-				if ($has_default_identity || $add_primary_keys)
-				{
-					// Add default identity column to columns list
-					if ($has_default_identity)
-					{
-						$columns[] = 'mssqlindex';
-					}
-
-					$newMetaData = new PHPUnit\DbUnit\DataSet\DefaultTableMetaData($key, $columns, $primaryKeys);
-					$newTable = new PHPUnit\DbUnit\DataSet\DefaultTable($newMetaData);
-					for ($i = 0; $i < $value->getRowCount(); $i++)
-					{
-						$dataRow = $value->getRow($i);
-						if ($has_default_identity)
-						{
-							$dataRow['mssqlindex'] = $i + 1;
-						}
-						$newTable->addRow($dataRow);
-					}
-					$newXmlData->addTable($newTable);
-				}
-				else
-				{
-					$newXmlData->addTable($value);
-				}
-			}
-
-			$this->fixture_xml_data = $newXmlData;
-		}
-
-		$this->xml_data_sets[$path] = $this->fixture_xml_data;
+		$this->fixture_xml_data = self::$fixture_data_sets[$cache_key];
 
 		return $this->fixture_xml_data;
 	}
 
-	public function get_test_case_helpers()
+	/**
+	* Create a dataset from an inline PHP array.
+	*
+	* @param array<string, array<int|string, mixed>> $data
+	* @return phpbb_database_test_data_set
+	*/
+	public function createArrayDataSet(array $data): phpbb_database_test_data_set
 	{
-		if (!$this->test_case_helpers)
+		$this->fixture_xml_data = phpbb_database_test_data_set::from_array($data);
+
+		return $this->fixture_xml_data;
+	}
+
+	/**
+	* Create XML dataset for insertion into database.
+	*
+	* @param string $path Path to fixture XML
+	* @return phpbb_database_test_data_set
+	*/
+	public function createXMLDataSet($path): phpbb_database_test_data_set
+	{
+		$cache_key = 'xml:' . $path;
+		if (!isset(self::$fixture_data_sets[$cache_key]))
 		{
-			$this->test_case_helpers = new phpbb_test_case_helpers($this);
+			self::$fixture_data_sets[$cache_key] = phpbb_database_test_data_set::from_xml_file($path);
 		}
 
-		return $this->test_case_helpers;
+		$this->fixture_xml_data = self::$fixture_data_sets[$cache_key];
+
+		return $this->fixture_xml_data;
 	}
 
 	public function get_database_config()
@@ -323,50 +329,6 @@ abstract class phpbb_database_test_case extends TestCase
 		}
 
 		return $config;
-	}
-
-	protected function get_mssql_identity_columns(\PDO $pdo, string $table): array
-	{
-		if (self::$mssql_identity_columns === null)
-		{
-			self::$mssql_identity_columns = [];
-			$sql = 'SELECT t.name AS table_name, c.name AS identity_column
-				FROM sys.tables t
-				LEFT JOIN sys.identity_columns c ON c.object_id = t.object_id';
-			$stmt = $pdo->query($sql);
-			while ($row = $stmt->fetch(PDO::FETCH_ASSOC))
-			{
-				$table_name = $row['table_name'];
-				self::$mssql_identity_columns[$table_name] = self::$mssql_identity_columns[$table_name] ?? [];
-				if ($row['identity_column'] !== null)
-				{
-					self::$mssql_identity_columns[$table_name][] = $row['identity_column'];
-				}
-			}
-		}
-
-		if (!array_key_exists($table, self::$mssql_identity_columns))
-		{
-			$sql = 'SELECT c.name AS identity_column
-				FROM sys.tables t
-				LEFT JOIN sys.identity_columns c ON c.object_id = t.object_id
-				WHERE t.name = ?';
-			$stmt = $pdo->prepare($sql);
-			$stmt->execute([$table]);
-			$rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-			if (!empty($rows))
-			{
-				self::$mssql_identity_columns[$table] = array_values(array_filter(
-					array_column($rows, 'identity_column'),
-					static function ($column)
-					{
-						return $column !== null;
-					}
-				));
-			}
-		}
-
-		return self::$mssql_identity_columns[$table] ?? [];
 	}
 
 	protected function get_connection_manager(bool $connect = false): phpbb_database_test_connection_manager
@@ -384,29 +346,60 @@ abstract class phpbb_database_test_case extends TestCase
 		return self::$connection_manager;
 	}
 
-	public function getConnection()
+	protected function ensure_connected(): \PDO
 	{
 		$manager = $this->get_connection_manager();
 
 		if (!self::$already_connected)
 		{
+			if (self::$shared_db !== null)
+			{
+				@self::$shared_db->sql_close();
+				self::$shared_db = null;
+			}
+			if (self::$shared_doctrine_db !== null)
+			{
+				self::$shared_doctrine_db->close();
+				self::$shared_doctrine_db = null;
+			}
+
 			$manager->recreate_db();
 			$manager->connect();
-			$manager->load_schema($this->new_dbal(), $this->new_doctrine_dbal());
+			$db = $this->new_dbal();
+			$doctrine = $this->new_doctrine_dbal();
+			$manager->load_schema($db, $doctrine);
+			$this->shared_db_in_use = false;
+			$this->shared_doctrine_db_in_use = false;
 			self::$already_connected = true;
-			self::$mssql_identity_columns = null;
 		}
 		else if ($manager->get_pdo() === null)
 		{
 			$manager->connect();
 		}
 
-		return $this->createDefaultDBConnection($manager->get_pdo(), 'testdb');
+		/** @var \PDO $pdo */
+		$pdo = $manager->get_pdo();
+
+		return $pdo;
 	}
 
 	public function new_dbal() : \phpbb\db\driver\driver_interface
 	{
 		$config = $this->get_database_config();
+
+		if (strpos($config['dbms'], 'sqlite3') === false && !$this->shared_db_in_use)
+		{
+			if (self::$shared_db === null || !self::$shared_db->get_db_connect_id())
+			{
+				/** @var \phpbb\db\driver\driver_interface $shared_db */
+				$shared_db = new $config['dbms']();
+				$shared_db->sql_connect($config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
+				self::$shared_db = $shared_db;
+			}
+
+			$this->shared_db_in_use = true;
+			return self::$shared_db;
+		}
 
 		/** @var \phpbb\db\driver\driver_interface $db */
 		$db = new $config['dbms']();
@@ -420,6 +413,17 @@ abstract class phpbb_database_test_case extends TestCase
 	public function new_doctrine_dbal(): \Doctrine\DBAL\Connection
 	{
 		$config = $this->get_database_config();
+
+		if (strpos($config['dbms'], 'sqlite3') === false && !$this->shared_doctrine_db_in_use)
+		{
+			if (self::$shared_doctrine_db === null)
+			{
+				self::$shared_doctrine_db = \phpbb\db\doctrine\connection_factory::get_connection_from_params($config['dbms'], $config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
+			}
+
+			$this->shared_doctrine_db_in_use = true;
+			return self::$shared_doctrine_db;
+		}
 
 		$db = \phpbb\db\doctrine\connection_factory::get_connection_from_params($config['dbms'], $config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
 		$this->db_connections_doctrine[] = $db;
@@ -436,22 +440,6 @@ abstract class phpbb_database_test_case extends TestCase
 		$db->sql_freeresult($result);
 
 		$this->assertEquals($expected, $rows, $message);
-	}
-
-	public function create_mock_builder(string $class_name)
-	{
-		return $this->getMockBuilder($class_name);
-	}
-
-	public function setExpectedTriggerError($errno, $message = '')
-	{
-		$this->get_test_case_helpers()->setExpectedTriggerError($errno, $message);
-		$this->expectException(Exception::class);
-		$this->expectExceptionCode($errno);
-		if ($message)
-		{
-			$this->expectExceptionMessage((string) $message);
-		}
 	}
 
 	protected function create_connection_manager($config)

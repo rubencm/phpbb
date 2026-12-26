@@ -108,18 +108,6 @@ class phpbb_notification_test extends phpbb_tests_notification_base
 	{
 		$this->db->sql_query('DELETE FROM phpbb_notification_types');
 
-		$types = array('notification.type.quote', 'notification.type.bookmark', 'notification.type.post', 'test');
-		foreach ($types as $id => $type)
-		{
-			$this->getConnection()->createQueryTable('insertNotification', 'INSERT INTO phpbb_notification_types ' .
-				$this->db->sql_build_array('INSERT', array(
-					'notification_type_id'		=> ($id + 1),
-					'notification_type_name'	=> $type,
-					'notification_type_enabled'	=> 1,
-				))
-			);
-		}
-
 		// Used to test post notifications later
 		$this->db->sql_query('INSERT INTO ' . TOPICS_WATCH_TABLE . ' ' . $this->db->sql_build_array('INSERT', array(
 			'topic_id'			=> 2,
