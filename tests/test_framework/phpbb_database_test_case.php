@@ -34,9 +34,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	/** @var \phpbb\db\driver\driver_interface|null Primary DBAL connection for the current test */
 	private $active_db;
 
-	/** @var \Doctrine\DBAL\Connection|null Primary Doctrine connection for the current test */
-	private $active_doctrine_db;
-
 	private $db_connections = [];
 
 	/** @var array<string, bool> Tables initialized by the current test's fixture or seed() calls */
@@ -180,7 +177,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		}
 
 		$this->active_db = null;
-		$this->active_doctrine_db = null;
 
 		// Close all database connections opened during this test
 		if (!empty($this->db_connections))
@@ -352,17 +348,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 	}
 
 	/**
-	* Create a dataset from an inline PHP array.
-	*
-	* @param array<string, array<int|string, mixed>> $data
-	* @return phpbb_database_test_data_set
-	*/
-	public function createArrayDataSet(array $data): phpbb_database_test_data_set
-	{
-		return phpbb_database_test_data_set::from_array($data);
-	}
-
-	/**
 	* Create XML dataset for insertion into database.
 	*
 	* @param string $path Path to fixture XML
@@ -419,7 +404,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 			$manager->load_schema($doctrine, self::$schema_file);
 			$doctrine->close();
 			$this->db_connections_doctrine = [];
-			$this->active_doctrine_db = null;
 			self::$loaded_schema_file = self::$schema_file;
 		}
 		else if ($manager->get_pdo() === null)
@@ -447,19 +431,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		return $this->new_dbal();
 	}
 
-	/**
-	* Return the primary Doctrine DBAL connection for the current test.
-	*/
-	public function get_doctrine_db(): \Doctrine\DBAL\Connection
-	{
-		if ($this->active_doctrine_db !== null)
-		{
-			return $this->active_doctrine_db;
-		}
-
-		return $this->new_doctrine_dbal();
-	}
-
 	public function new_dbal() : \phpbb\db\driver\driver_interface
 	{
 		$config = $this->get_database_config();
@@ -480,7 +451,6 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 
 		$db = \phpbb\db\doctrine\connection_factory::get_connection_from_params($config['dbms'], $config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
 		$this->db_connections_doctrine[] = $db;
-		$this->active_doctrine_db ??= $db;
 
 		return $db;
 	}
