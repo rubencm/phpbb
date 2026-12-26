@@ -61,7 +61,6 @@
 		"twig/twig": "^3.14"
 	},
 	"require-dev": {
-		"misantron/dbunit": "~5.0",
 		"phing/phing": "~2.4",
 		"phpunit/phpunit": "^11.0",
 		"squizlabs/php_codesniffer": "^4.0",

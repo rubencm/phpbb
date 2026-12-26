@@ -91,9 +91,6 @@ Example MSSQL:
 The other fields in test_config.php should be filled out as you would normally
 to connect to that database in phpBB.
 
-Additionally, you will need to be running the DbUnit fork from
-https://github.com/phpbb/dbunit/tree/phpbb.
-
 Redis
 -----
 

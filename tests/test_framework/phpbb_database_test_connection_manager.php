@@ -166,6 +166,15 @@ class phpbb_database_test_connection_manager
 				* the phpBB MySQL driver does not set.
 				*/
 				$this->pdo->exec("SET SESSION sql_mode='TRADITIONAL'");
+
+				try
+				{
+					$this->pdo->exec('SET SESSION information_schema_stats_expiry = 0');
+				}
+				catch (PDOException $e)
+				{
+					// Supported on MySQL 8.0+; ignored on MariaDB
+				}
 			break;
 
 			default:
@@ -491,18 +500,24 @@ class phpbb_database_test_connection_manager
 	/**
 	* Performs synchronisations on the database after a fixture has been loaded
 	*
-	* @param	PHPUnit_Extensions_Database_DataSet_XmlDataSet	$xml_data_set		Information about the tables contained within the loaded fixture
+	* @param	phpbb_database_test_data_set	$data_set		Information about the tables contained within the loaded fixture
 	*
 	* @return null
 	*/
-	public function post_setup_synchronisation($xml_data_set)
+	public function post_setup_synchronisation($data_set)
 	{
-		$table_names = $xml_data_set->getTableNames();
+		if ($data_set instanceof phpbb_database_test_data_set)
+		{
+			$this->database_synchronisation($data_set->get_table_column_map());
+			return;
+		}
+
+		$table_names = $data_set->getTableNames();
 
 		$tables = array();
 		foreach ($table_names as $table)
 		{
-			$tables[$table] = $xml_data_set->getTableMetaData($table)->getColumns();
+			$tables[$table] = $data_set->getTableMetaData($table)->getColumns();
 		}
 
 		$this->database_synchronisation($tables);
@@ -598,8 +613,8 @@ class phpbb_database_test_connection_manager
 
 					foreach ($this->postgres_sequence_columns[$table_name] as $column_name)
 					{
-						// Skip sequences that weren't specified in the fixture
-						if (!in_array($column_name, $column_names))
+						// Skip sequences that weren't specified in a non-empty fixture
+						if (!empty($column_names) && !in_array($column_name, $column_names))
 						{
 							continue;
 						}
