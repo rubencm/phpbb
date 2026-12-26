@@ -439,6 +439,12 @@ abstract class phpbb_database_test_case extends phpbb_test_case
 		$db = new $config['dbms']();
 		$db->sql_connect($config['dbhost'], $config['dbuser'], $config['dbpasswd'], $config['dbname'], $config['dbport']);
 
+		$connect_id = $db->get_db_connect_id();
+		if ($config['dbms'] === 'phpbb\db\driver\mysqli' && $connect_id instanceof \mysqli)
+		{
+			@mysqli_query($connect_id, 'SET SESSION information_schema_stats_expiry = 0');
+		}
+
 		$this->db_connections[] = $db;
 		$this->active_db ??= $db;
 

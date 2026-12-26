@@ -90,6 +90,11 @@ XML;
 
 	public function test_loader_batches_inserts_and_cleans_tables_on_sqlite(): void
 	{
+		if (!in_array('sqlite', \PDO::getAvailableDrivers(), true))
+		{
+			$this->markTestSkipped('pdo_sqlite extension is not loaded.');
+		}
+
 		$pdo = new \PDO('sqlite::memory:');
 		$pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
 		$pdo->exec('CREATE TABLE phpbb_items (item_id INTEGER PRIMARY KEY, name TEXT, note TEXT)');
