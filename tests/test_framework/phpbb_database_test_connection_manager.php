@@ -11,8 +11,6 @@
 *
 */
 
-require_once __DIR__ . '/phpbb_database_connection_odbc_pdo_wrapper.php';
-
 class phpbb_database_test_connection_manager
 {
 	/** @var array */
@@ -130,17 +128,7 @@ class phpbb_database_test_connection_manager
 
 		try
 		{
-			switch ($this->config['dbms'])
-			{
-				case 'phpbb\db\driver\mssql':
-				case 'phpbb\db\driver\mssql_odbc':
-					$this->pdo = new phpbb_database_connection_odbc_pdo_wrapper('mssql', 0, $dsn, $this->config['dbuser'], $this->config['dbpasswd']);
-				break;
-
-				default:
-					$this->pdo = new PDO($dsn, $this->config['dbuser'], $this->config['dbpasswd']);
-				break;
-			}
+			$this->pdo = new PDO($dsn, $this->config['dbuser'], $this->config['dbpasswd']);
 		}
 		catch (PDOException $e)
 		{
@@ -184,12 +172,12 @@ class phpbb_database_test_connection_manager
 	/**
 	* Load the phpBB database schema into the database
 	*/
-	public function load_schema($db, \Doctrine\DBAL\Connection $doctrine_dbal)
+	public function load_schema($db, \Doctrine\DBAL\Connection $doctrine_dbal, ?string $schema_file = null)
 	{
 		$this->ensure_connected(__METHOD__);
 
 		$directory = __DIR__ . '/../../phpBB/install/schemas/';
-		$this->load_schema_from_file($directory, $db, $doctrine_dbal);
+		$this->load_schema_from_file($directory, $db, $doctrine_dbal, $schema_file);
 	}
 
 	/**
@@ -338,7 +326,7 @@ class phpbb_database_test_connection_manager
 	* Compile the correct schema filename (as per create_schema_files) and
 	* load it into the database.
 	*/
-	protected function load_schema_from_file($directory, \phpbb\db\driver\driver_interface $db, \Doctrine\DBAL\Connection $doctrine)
+	protected function load_schema_from_file($directory, \phpbb\db\driver\driver_interface $db, \Doctrine\DBAL\Connection $doctrine, ?string $schema_file = null)
 	{
 		global $table_prefix;
 
@@ -373,9 +361,10 @@ class phpbb_database_test_connection_manager
 		}
 
 		// Ok we have the db info go ahead and work on building the table
-		if (file_exists($directory . 'schema.json'))
+		$resolved_schema_file = $schema_file ?? ($directory . 'schema.json');
+		if (file_exists($resolved_schema_file))
 		{
-			$db_table_schema = file_get_contents($directory . 'schema.json');
+			$db_table_schema = file_get_contents($resolved_schema_file);
 			$db_table_schema = json_decode($db_table_schema, true);
 		}
 		else
@@ -392,13 +381,7 @@ class phpbb_database_test_connection_manager
 		$factory = new \phpbb\db\tools\factory();
 		$db_tools = $factory->get($doctrine);
 		$db_tools->set_table_prefix($table_prefix);
-		foreach ($db_table_schema as $table_name => $table_data)
-		{
-			$db_tools->sql_create_table(
-				$table_name,
-				$table_data
-			);
-		}
+		$db_tools->perform_schema_changes(['add_tables' => $db_table_schema]);
 	}
 
 	/**
@@ -500,27 +483,12 @@ class phpbb_database_test_connection_manager
 	/**
 	* Performs synchronisations on the database after a fixture has been loaded
 	*
-	* @param	phpbb_database_test_data_set	$data_set		Information about the tables contained within the loaded fixture
-	*
-	* @return null
+	* @param phpbb_database_test_data_set $data_set Information about the tables contained within the loaded fixture
+	* @return void
 	*/
-	public function post_setup_synchronisation($data_set)
+	public function post_setup_synchronisation(phpbb_database_test_data_set $data_set): void
 	{
-		if ($data_set instanceof phpbb_database_test_data_set)
-		{
-			$this->database_synchronisation($data_set->get_table_column_map());
-			return;
-		}
-
-		$table_names = $data_set->getTableNames();
-
-		$tables = array();
-		foreach ($table_names as $table)
-		{
-			$tables[$table] = $data_set->getTableMetaData($table)->getColumns();
-		}
-
-		$this->database_synchronisation($tables);
+		$this->database_synchronisation($data_set->get_table_column_map());
 	}
 
 	/**
