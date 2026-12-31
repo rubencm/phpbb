@@ -1,0 +1,9 @@
+services:
+    module.acp.php_info:
+        class: phpbb\acp\controller\php_info
+        arguments:
+            - '@controller.helper'
+            - '@language'
+            - '@template'
+        tags:
+            - { name: module.controller }
