@@ -215,7 +215,24 @@ if ($quickmod)
 		case 'delete_post':
 		case 'delete_topic':
 		case 'restore_topic':
-			$module_runner->run('mcp', $phpbb_root_path . 'includes/', $module_runner->resolve_module_name('mcp', 'main'), 'quickmod');
+			try
+			{
+				$module_instance = $module_runner->run('mcp', $phpbb_root_path . 'includes/', $module_runner->resolve_module_name('mcp', 'main'), 'quickmod');
+			}
+			catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface|\phpbb\exception\exception_interface $e)
+			{
+				/** @var \phpbb\controller\helper $controller_helper */
+				$controller_helper = $phpbb_container->get('controller.helper');
+				$module_instance = $controller_helper->render_exception($e);
+			}
+
+			if ($module_instance instanceof \Symfony\Component\HttpFoundation\Response)
+			{
+				$module_instance->send();
+				garbage_collection();
+				exit_handler();
+			}
+
 			return;
 		break;
 
@@ -362,15 +379,44 @@ if ($resolved === null)
 }
 
 $active_module = $resolved['module'];
+$is_controller = $module_runner->is_controller('mcp', (string) $active_module['name']);
+
+// Assign module navigation before executing DI controllers (which render their Response directly)
+if ($is_controller)
+{
+	$module_renderer->assign_tpl_vars(
+		append_sid("{$phpbb_root_path}mcp.$phpEx"),
+		$mcp_modules,
+		(int) $active_module['id'],
+		(int) $active_module['parent'],
+		$resolved['parents']
+	);
+}
 
 // Load and execute the relevant module
-$module_instance = $module_runner->run(
-	'mcp',
-	$phpbb_root_path . 'includes/',
-	(string) $active_module['name'],
-	(string) $active_module['mode'],
-	$mcp_modules[$resolved['row_id']] ?? $active_module
-);
+try
+{
+	$module_instance = $module_runner->run(
+		'mcp',
+		$phpbb_root_path . 'includes/',
+		(string) $active_module['name'],
+		(string) $active_module['mode'],
+		$mcp_modules[$resolved['row_id']] ?? $active_module
+	);
+}
+catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface|\phpbb\exception\exception_interface $e)
+{
+	/** @var \phpbb\controller\helper $controller_helper */
+	$controller_helper = $phpbb_container->get('controller.helper');
+	$module_instance = $controller_helper->render_exception($e);
+}
+
+if ($module_instance instanceof \Symfony\Component\HttpFoundation\Response)
+{
+	$module_instance->send();
+	garbage_collection();
+	exit_handler();
+}
 
 if (!empty($module_instance->url_extra))
 {
@@ -378,13 +424,16 @@ if (!empty($module_instance->url_extra))
 }
 
 // Assign data to the template engine for the list of modules
-$module_renderer->assign_tpl_vars(
-	append_sid("{$phpbb_root_path}mcp.$phpEx"),
-	$mcp_modules,
-	(int) $active_module['id'],
-	(int) $active_module['parent'],
-	$resolved['parents']
-);
+if (!$is_controller)
+{
+	$module_renderer->assign_tpl_vars(
+		append_sid("{$phpbb_root_path}mcp.$phpEx"),
+		$mcp_modules,
+		(int) $active_module['id'],
+		(int) $active_module['parent'],
+		$resolved['parents']
+	);
+}
 
 // Generate the page, do not display/query online list
 $module_renderer->display($module_instance, $module_renderer->get_page_title($module_instance));

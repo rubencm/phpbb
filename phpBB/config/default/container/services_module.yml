@@ -9,6 +9,13 @@ services:
             - '@ext.manager'
             - '@event_dispatcher'
 
+    module.controller_collection:
+        class: phpbb\di\service_collection
+        arguments:
+            - '@service_container'
+        tags:
+            - { name: service_collection, tag: module.controller, class_name_aware: true }
+
     module.language_loader:
         class: phpbb\module\language_loader
         arguments:
@@ -26,6 +33,7 @@ services:
             - '%tables.modules%'
             - '%core.root_path%'
             - '%core.php_ext%'
+            - '@module.controller_collection'
 
     module.renderer:
         class: phpbb\module\renderer
@@ -58,6 +66,7 @@ services:
             - '%core.root_path%'
             - '%core.adm_relative_path%'
             - '%core.php_ext%'
+            - '@module.controller_collection'
 
     module.tree_builder:
         class: phpbb\module\tree_builder

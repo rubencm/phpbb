@@ -103,13 +103,22 @@ $module_renderer->assign_tpl_vars(
 );
 
 // Load and execute the relevant module
-$module_instance = $module_runner->run(
-	'acp',
-	$phpbb_root_path . 'includes/',
-	(string) $active_module['name'],
-	(string) $active_module['mode'],
-	$active_module
-);
+try
+{
+	$module_instance = $module_runner->run(
+		'acp',
+		$phpbb_root_path . 'includes/',
+		(string) $active_module['name'],
+		(string) $active_module['mode'],
+		$active_module
+	);
+}
+catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface|\phpbb\exception\exception_interface $e)
+{
+	/** @var \phpbb\controller\helper $controller_helper */
+	$controller_helper = $phpbb_container->get('controller.helper');
+	$module_instance = $controller_helper->render_exception($e);
+}
 
 // Generate the page
 $module_renderer->display($module_instance, $module_renderer->get_page_title($module_instance));

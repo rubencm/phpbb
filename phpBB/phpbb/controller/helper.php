@@ -19,14 +19,17 @@ use phpbb\config\config;
 use phpbb\cron\manager;
 use phpbb\db\driver\driver_interface;
 use phpbb\event\dispatcher;
+use phpbb\exception\exception_interface;
 use phpbb\language\language;
 use phpbb\request\request_interface;
+use phpbb\request\type_cast_helper;
 use phpbb\routing\helper as routing_helper;
 use phpbb\symfony_request;
 use phpbb\template\template;
 use phpbb\user;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 
 /**
@@ -55,13 +58,13 @@ class helper
 	/** @var language */
 	protected $language;
 
-	/* @var request_interface */
+	/** @var request_interface */
 	protected $request;
 
 	/** @var routing_helper */
 	protected $routing_helper;
 
-	/* @var symfony_request */
+	/** @var symfony_request */
 	protected $symfony_request;
 
 	/** @var template */
@@ -71,13 +74,19 @@ class helper
 	protected $user;
 
 	/** @var string */
+	protected $root_path;
+
+	/** @var string */
 	protected $admin_path;
 
 	/** @var string */
 	protected $php_ext;
 
-	/** @var bool $sql_explain */
+	/** @var bool */
 	protected $sql_explain;
+
+	/** @var array<string, string>|null */
+	protected $adm_http_headers = null;
 
 	/**
 	 * Constructor
@@ -117,7 +126,8 @@ class helper
 		$this->symfony_request = $symfony_request;
 		$this->request = $request;
 		$this->routing_helper = $routing_helper;
-		$this->admin_path = $root_path . $admin_path;
+		$this->root_path = $root_path;
+		$this->admin_path = defined('PHPBB_ADMIN_PATH') ? PHPBB_ADMIN_PATH : $root_path . $admin_path;
 		$this->php_ext = $php_ext;
 		$this->sql_explain = $sql_explain;
 	}
@@ -137,51 +147,97 @@ class helper
 	*/
 	public function render($template_file, $page_title = '', $status_code = 200, $display_online_list = false, $item_id = 0, $item = 'forum', $send_headers = false)
 	{
-		page_header($page_title, $display_online_list, $item_id, $item, $send_headers);
-
-		$this->template->set_filenames(array(
-			'body'	=> $template_file,
-		));
-
-		$run_cron = true;
-		$page_footer_override = false;
-
-		/**
-		 * Execute code and/or overwrite page_footer()
-		 *
-		 * @event core.page_footer
-		 * @var	bool	run_cron			Shall we run cron tasks
-		 * @var	bool	page_footer_override	Shall we skip displaying the page footer
-		 * @since 3.1.0-a1
-		 * @changed 3.3.1-RC1 Added to controller helper render() method for backwards compatibility
-		 */
-		$vars = ['run_cron', 'page_footer_override'];
-		extract($this->dispatcher->trigger_event('core.page_footer', compact($vars)));
-
-		if (!$page_footer_override)
+		if (defined('IN_ADMIN') && !empty($this->user->data['session_admin']))
 		{
-			$this->display_footer($run_cron);
+			global $SID, $_SID, $phpbb_container;
+
+			$container_exception = ($phpbb_container !== null && $phpbb_container->hasParameter('container_exception'))
+				? $phpbb_container->getParameter('container_exception')
+				: false;
+
+			$headers = $this->display_adm_header(
+				(string) $page_title,
+				(bool) $send_headers,
+				(string) ($SID ?? ''),
+				(string) ($_SID ?? ''),
+				$container_exception
+			);
+
+			$this->template->set_filenames([
+				'body'	=> $template_file,
+			]);
+
+			$copyright_html = true;
+			$adm_page_footer_override = false;
+
+			/**
+			 * Execute code and/or overwrite adm_page_footer()
+			 *
+			 * @event core.adm_page_footer
+			 * @var	bool	copyright_html				Shall we display the copyright?
+			 * @var	bool	adm_page_footer_override	Shall we return instead of
+			 *											running the rest of adm_page_footer()
+			 * @since 3.1.0-a1
+			 * @changed 4.0.0-a3 Added to controller helper render() method for backwards compatibility
+			 */
+			$vars = ['copyright_html', 'adm_page_footer_override'];
+			extract($this->dispatcher->trigger_event('core.adm_page_footer', compact($vars)));
+
+			if (!$adm_page_footer_override)
+			{
+				$this->display_adm_footer($copyright_html);
+			}
+
+			$response = new Response((string) $this->template->assign_display('body'), $status_code, $headers);
 		}
+		else
+		{
+			page_header($page_title, $display_online_list, $item_id, $item, $send_headers);
 
-		$headers = !empty($this->user->data['is_bot']) ? ['X-PHPBB-IS-BOT' => 'yes'] : [];
+			$this->template->set_filenames([
+				'body'	=> $template_file,
+			]);
 
-		$display_template = true;
-		$exit_handler = true; // not used
+			$run_cron = true;
+			$page_footer_override = false;
 
-		/**
-		 * Execute code and/or modify output before displaying the template.
-		 *
-		 * @event core.page_footer_after
-		 * @var	bool display_template	Whether or not to display the template
-		 * @var	bool exit_handler		Whether or not to run the exit_handler() (no effect on controller pages)
-		 *
-		 * @since 3.1.0-RC5
-		 * @changed 3.3.1-RC1 Added to controller helper render() method for backwards compatibility
-		 */
-		$vars = ['display_template', 'exit_handler'];
-		extract($this->dispatcher->trigger_event('core.page_footer_after', compact($vars)));
+			/**
+			 * Execute code and/or overwrite page_footer()
+			 *
+			 * @event core.page_footer
+			 * @var	bool	run_cron				Shall we run cron tasks
+			 * @var	bool	page_footer_override	Shall we skip displaying the page footer
+			 * @since 3.1.0-a1
+			 * @changed 3.3.1-RC1 Added to controller helper render() method for backwards compatibility
+			 */
+			$vars = ['run_cron', 'page_footer_override'];
+			extract($this->dispatcher->trigger_event('core.page_footer', compact($vars)));
 
-		$response = new Response($display_template ? $this->template->assign_display('body') : '', $status_code, $headers);
+			if (!$page_footer_override)
+			{
+				$this->display_footer($run_cron);
+			}
+
+			$headers = !empty($this->user->data['is_bot']) ? ['X-PHPBB-IS-BOT' => 'yes'] : [];
+
+			$display_template = true;
+			$exit_handler = true; // not used
+
+			/**
+			 * Execute code and/or modify output before displaying the template.
+			 *
+			 * @event core.page_footer_after
+			 * @var	bool display_template	Whether or not to display the template
+			 * @var	bool exit_handler		Whether or not to run the exit_handler() (no effect on controller pages)
+			 *
+			 * @since 3.1.0-RC5
+			 * @changed 3.3.1-RC1 Added to controller helper render() method for backwards compatibility
+			 */
+			$vars = ['display_template', 'exit_handler'];
+			extract($this->dispatcher->trigger_event('core.page_footer_after', compact($vars)));
+
+			$response = new Response($display_template ? (string) $this->template->assign_display('body') : '', $status_code, $headers);
+		}
 
 		/**
 		 * Modify response before output
@@ -268,6 +324,51 @@ class helper
 	}
 
 	/**
+	 * Render a translated, HTML-escaped error response for a thrown exception.
+	 *
+	 * @param \Throwable	$exception
+	 *
+	 * @return Response
+	 */
+	public function render_exception(\Throwable $exception): Response
+	{
+		$message = $exception->getMessage();
+		$type_caster = new type_cast_helper();
+		$type_caster->set_var($message, $message, 'string', true, false);
+
+		if ($exception instanceof exception_interface)
+		{
+			$message = $this->language->lang_array($message, $exception->get_parameters());
+		}
+
+		$message = (string) preg_replace('#&lt;(/?strong)&gt;#i', '<$1>', $message);
+		$status_code = ($exception instanceof HttpExceptionInterface)
+			? $exception->getStatusCode()
+			: Response::HTTP_INTERNAL_SERVER_ERROR;
+
+		if ($this->request->is_ajax())
+		{
+			$response = new JsonResponse($message !== '' ? ['message' => $message] : [], $status_code);
+		}
+		else
+		{
+			$title = $this->language->lang('INFORMATION');
+			$this->template->assign_vars([
+				'MESSAGE_TITLE'	=> $title,
+				'MESSAGE_TEXT'	=> $message,
+			]);
+			$response = $this->render('message_body.html', $title, $status_code);
+		}
+
+		if ($exception instanceof HttpExceptionInterface)
+		{
+			$response->headers->add($exception->getHeaders());
+		}
+
+		return $response;
+	}
+
+	/**
 	 * Assigns automatic refresh time meta tag in template
 	 *
 	 * @param	int		$time	time in seconds, when redirection should occur
@@ -314,6 +415,176 @@ class helper
 		{
 			$this->set_cron_task();
 		}
+	}
+
+	/**
+	 * Handle display actions for ACP header, assigning template variables and HTTP headers.
+	 *
+	 * @param string	$page_title				Page title
+	 * @param bool		$send_headers			Whether HTTP headers should be sent directly via header()
+	 * @param string	$sid					Query-formatted session ID
+	 * @param string	$_sid					Raw session ID
+	 * @param mixed		$container_exception	Container compilation exception or false
+	 *
+	 * @return array<string, string>
+	 */
+	public function display_adm_header(
+		string $page_title,
+		bool $send_headers = true,
+		string $sid = '',
+		string $_sid = '',
+		mixed $container_exception = false
+	): array
+	{
+		$default_headers = [
+			'Content-type'		=> 'text/html; charset=UTF-8',
+			'Cache-Control'		=> 'private, no-cache="set-cookie"',
+			'Expires'			=> gmdate('D, d M Y H:i:s', time()) . ' GMT',
+			'Referrer-Policy'	=> 'strict-origin-when-cross-origin',
+		];
+
+		if (defined('HEADER_INC'))
+		{
+			return $send_headers ? [] : ($this->adm_http_headers ?? $default_headers);
+		}
+
+		define('HEADER_INC', true);
+		$this->adm_http_headers = $default_headers;
+
+		// A listener can set this variable to `true` when it overrides this function
+		$adm_page_header_override = false;
+
+		/**
+		 * Execute code and/or overwrite adm_page_header()
+		 *
+		 * @event core.adm_page_header
+		 * @var	string	page_title					Page title
+		 * @var	bool	adm_page_header_override	Shall we return instead of
+		 *											running the rest of adm_page_header()
+		 * @since 3.1.0-a1
+		 * @changed 4.0.0-a3 Moved to controller helper display_adm_header() method
+		 */
+		$vars = ['page_title', 'adm_page_header_override'];
+		extract($this->dispatcher->trigger_event('core.adm_page_header', compact($vars)));
+
+		if ($adm_page_header_override)
+		{
+			return $send_headers ? [] : $this->adm_http_headers;
+		}
+
+		$this->user->update_session_infos();
+
+		// gzip_compression
+		if ($this->config['gzip_compress'])
+		{
+			if (@extension_loaded('zlib') && !headers_sent() && ob_get_level() <= 1 && ob_get_length() == 0)
+			{
+				ob_start('ob_gzhandler');
+			}
+		}
+
+		$phpbb_version_parts = explode('.', PHPBB_VERSION, 3);
+		$phpbb_major = $phpbb_version_parts[0] . '.' . $phpbb_version_parts[1];
+
+		$this->template->assign_vars([
+			'PAGE_TITLE'			=> $page_title,
+			'USERNAME'				=> $this->user->data['username'],
+
+			'SID'					=> $sid,
+			'_SID'					=> $_sid,
+			'SESSION_ID'			=> $this->user->session_id,
+			'ROOT_PATH'				=> $this->root_path,
+			'ADMIN_ROOT_PATH'		=> $this->admin_path,
+			'PHPBB_VERSION'			=> PHPBB_VERSION,
+			'PHPBB_MAJOR'			=> $phpbb_major,
+
+			'U_LOGOUT'				=> append_sid("{$this->root_path}ucp.{$this->php_ext}", 'mode=logout&amp;hash=' . generate_link_hash('ucp_logout')),
+			'U_ADM_LOGOUT'			=> append_sid("{$this->admin_path}index.{$this->php_ext}", 'action=admlogout&amp;hash=' . generate_link_hash('acp_logout')),
+			'U_ADM_INDEX'			=> append_sid("{$this->admin_path}index.{$this->php_ext}"),
+			'U_INDEX'				=> append_sid("{$this->root_path}index.{$this->php_ext}"),
+
+			'T_IMAGES_PATH'			=> "{$this->root_path}images/",
+			'T_SMILIES_PATH'		=> "{$this->root_path}{$this->config['smilies_path']}/",
+			'T_AVATAR_GALLERY_PATH'	=> "{$this->root_path}{$this->config['avatar_gallery_path']}/",
+			'T_ICONS_PATH'			=> "{$this->root_path}{$this->config['icons_path']}/",
+			'T_RANKS_PATH'			=> "{$this->root_path}{$this->config['ranks_path']}/",
+			'T_UPLOAD_PATH'			=> "{$this->root_path}{$this->config['upload_path']}/",
+
+			'T_FONT_AWESOME_LINK'	=> !empty($this->config['allow_cdn']) && !empty($this->config['load_font_awesome_url']) ? $this->config['load_font_awesome_url'] : "{$this->root_path}assets/css/font-awesome.min.css?assets_version=" . $this->config['assets_version'],
+
+			'T_ASSETS_VERSION'		=> $this->config['assets_version'],
+			'T_ASSETS_PATH'			=> "{$this->root_path}assets",
+
+			'ICON_MOVE_UP'				=> '<i class="acp-icon acp-icon-move-up fa-arrow-circle-up fa-fw fas" title="' . $this->language->lang('MOVE_UP') . '"></i>',
+			'ICON_MOVE_UP_DISABLED'		=> '<i class="acp-icon acp-icon-disabled fa-arrow-circle-up fa-fw fas" title="' . $this->language->lang('MOVE_UP') . '"></i>',
+			'ICON_MOVE_DOWN'			=> '<i class="acp-icon acp-icon-move-down fa-arrow-circle-down fa-fw fas" title="' . $this->language->lang('MOVE_DOWN') . '"></i>',
+			'ICON_MOVE_DOWN_DISABLED'	=> '<i class="acp-icon acp-icon-disabled fa-arrow-circle-down fa-fw fas" title="' . $this->language->lang('MOVE_DOWN') . '"></i>',
+			'ICON_EDIT'					=> '<i class="acp-icon acp-icon-settings fa-gear fa-fw fas" title="' . $this->language->lang('EDIT') . '"></i>',
+			'ICON_EDIT_DISABLED'		=> '<i class="acp-icon acp-icon-disabled fa-gear fa-fw fas" title="' . $this->language->lang('EDIT') . '"></i>',
+			'ICON_DELETE'				=> '<i class="acp-icon acp-icon-delete fa-xmark-circle fa-fw fas" title="' . $this->language->lang('DELETE') . '"></i>',
+			'ICON_DELETE_DISABLED'		=> '<i class="acp-icon acp-icon-disabled fa-xmark-circle fa-fw fas" title="' . $this->language->lang('DELETE') . '"></i>',
+			'ICON_SYNC'					=> '<i class="acp-icon acp-icon-resync fa-arrows-rotate fa-fw fas" title="' . $this->language->lang('RESYNC') . '"></i>',
+			'ICON_SYNC_DISABLED'		=> '<i class="acp-icon acp-icon-disabled fa-arrows-rotate fa-fw fas" title="' . $this->language->lang('RESYNC') . '"></i>',
+
+			'S_USER_ID'				=> $this->user->data['user_id'],
+			'S_USER_LANG'			=> $this->language->lang('USER_LANG'),
+			'S_CONTENT_DIRECTION'	=> $this->language->lang('DIRECTION'),
+			'S_CONTENT_ENCODING'	=> 'UTF-8',
+			'S_CONTENT_FLOW_BEGIN'	=> ($this->language->lang('DIRECTION') == 'ltr') ? 'left' : 'right',
+			'S_CONTENT_FLOW_END'	=> ($this->language->lang('DIRECTION') == 'ltr') ? 'right' : 'left',
+
+			'CONTAINER_EXCEPTION'	=> $container_exception,
+		]);
+
+		// An array of http headers that phpBB will set. The following event may override these.
+		$http_headers = $default_headers;
+
+		/**
+		 * Execute code and/or overwrite _common_ template variables after they have been assigned.
+		 *
+		 * @event core.adm_page_header_after
+		 * @var	string	page_title		Page title
+		 * @var	array	http_headers	HTTP headers that should be set by phpbb
+		 *
+		 * @since 3.1.0-RC3
+		 * @changed 4.0.0-a3 Moved to controller helper display_adm_header() method
+		 */
+		$vars = ['page_title', 'http_headers'];
+		extract($this->dispatcher->trigger_event('core.adm_page_header_after', compact($vars)));
+
+		$this->adm_http_headers = $http_headers;
+
+		if ($send_headers)
+		{
+			foreach ($http_headers as $hname => $hval)
+			{
+				header((string) $hname . ': ' . (string) $hval);
+			}
+		}
+
+		return $http_headers;
+	}
+
+	/**
+	 * Handle display actions for ACP footer, e.g. SQL report and credit line
+	 *
+	 * @param bool $copyright_html Flag whether copyright HTML should be displayed
+	 *
+	 * @return void
+	 */
+	public function display_adm_footer(bool $copyright_html = true): void
+	{
+		$this->display_sql_report();
+
+		$this->template->assign_vars([
+			'DEBUG_OUTPUT'		=> phpbb_generate_debug_output($this->db, $this->config, $this->auth, $this->user, $this->dispatcher),
+			'TRANSLATION_INFO'	=> $this->language->is_set('TRANSLATION_INFO') ? $this->language->lang('TRANSLATION_INFO') : '',
+			'S_COPYRIGHT_HTML'	=> $copyright_html,
+			'CREDIT_LINE'		=> $this->language->lang('POWERED_BY', '<a href="https://www.phpbb.com/">phpBB</a>&reg; Forum Software &copy; phpBB Limited'),
+			'T_JQUERY_LINK'		=> !empty($this->config['allow_cdn']) && !empty($this->config['load_jquery_url']) ? $this->config['load_jquery_url'] : "{$this->root_path}assets/javascript/jquery-3.7.1.min.js",
+			'S_ALLOW_CDN'		=> !empty($this->config['allow_cdn']),
+			'VERSION'			=> $this->config['version'],
+		]);
 	}
 
 	/**

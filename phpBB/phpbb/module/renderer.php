@@ -16,6 +16,7 @@ namespace phpbb\module;
 use phpbb\language\language;
 use phpbb\template\template;
 use phpbb\user;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Stateless service that renders module navigation blocks and module pages.
@@ -277,6 +278,13 @@ class renderer
 	 */
 	public function display(object|null $module_instance, string $page_title, bool $display_online_list = false): void
 	{
+		if ($module_instance instanceof Response)
+		{
+			$module_instance->send();
+			garbage_collection();
+			exit_handler();
+		}
+
 		$is_admin = defined('IN_ADMIN') && !empty($this->user->data['session_admin']);
 
 		// Generate the page

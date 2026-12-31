@@ -13,6 +13,7 @@
 
 namespace phpbb\module;
 
+use phpbb\di\service_collection;
 use phpbb\module\exception\module_exception;
 use phpbb\module\exception\module_not_found_exception;
 
@@ -49,6 +50,11 @@ class module_manager
 	protected $php_ext;
 
 	/**
+	 * @var service_collection|null
+	 */
+	protected $controllers;
+
+	/**
 	 * Constructor
 	 *
 	 * @param \phpbb\cache\driver\driver_interface	$cache				Cache driver
@@ -57,8 +63,9 @@ class module_manager
 	 * @param string								$modules_table		Module database table's name
 	 * @param string								$phpbb_root_path	Path to phpBB's root
 	 * @param string								$php_ext			Extension of PHP files
+	 * @param service_collection|null				$controllers		Optional collection of DI module controllers
 	 */
-	public function __construct(\phpbb\cache\driver\driver_interface $cache, \phpbb\db\driver\driver_interface $db, \phpbb\extension\manager $ext_manager, $modules_table, $phpbb_root_path, $php_ext)
+	public function __construct(\phpbb\cache\driver\driver_interface $cache, \phpbb\db\driver\driver_interface $db, \phpbb\extension\manager $ext_manager, $modules_table, $phpbb_root_path, $php_ext, service_collection|null $controllers = null)
 	{
 		$this->cache				= $cache;
 		$this->db					= $db;
@@ -66,6 +73,7 @@ class module_manager
 		$this->modules_table		= $modules_table;
 		$this->phpbb_root_path		= $phpbb_root_path;
 		$this->php_ext				= $php_ext;
+		$this->controllers			= $controllers;
 	}
 
 	/**
@@ -126,7 +134,12 @@ class module_manager
 		{
 			// Skip entries we do not need if we know the module we are
 			// looking for
-			if ($module && strpos(str_replace('\\', '_', $cur_module), $module) === false && $module !== $cur_module)
+			if ($module
+				&& strpos(str_replace('\\', '_', $cur_module), $module) === false
+				&& $module !== $cur_module
+				&& ltrim($cur_module, '\\') !== ltrim((string) $module, '\\')
+				&& !$this->is_concrete_controller($cur_module)
+			)
 			{
 				continue;
 			}
@@ -164,11 +177,142 @@ class module_manager
 
 				$fileinfo[$main_class] = $module_info;
 			}
+			else if (is_string($cur_module) && $this->is_concrete_controller($cur_module))
+			{
+				$this->collect_controller_info($fileinfo, $cur_module, (string) $module_class, (string) $module);
+			}
+		}
+
+		// Discover extension controller_interface classes (including disabled extensions when $use_all_available is true)
+		$controller_finder = $this->extension_manager->get_finder($use_all_available);
+		$extension_controllers = $controller_finder
+			->extension_directory("/$module_class/controller")
+			->get_classes(true);
+
+		foreach ($extension_controllers as $controller_class)
+		{
+			if (!is_string($controller_class) || !$this->is_concrete_controller($controller_class))
+			{
+				continue;
+			}
+
+			$this->collect_controller_info($fileinfo, $controller_class, (string) $module_class, (string) $module);
+		}
+
+		if ($this->controllers !== null)
+		{
+			foreach ($this->controllers->get_service_classes() as $service_id => $service_class)
+			{
+				if (!is_string($service_class) || !$this->is_concrete_controller($service_class))
+				{
+					continue;
+				}
+
+				$this->collect_controller_info($fileinfo, $service_class, (string) $module_class, (string) $module, (string) $service_id);
+			}
 		}
 
 		ksort($fileinfo);
 
 		return $fileinfo;
+	}
+
+	/**
+	 * Check whether a class name refers to a concrete controller_interface implementation.
+	 *
+	 * @param string	$class_name
+	 *
+	 * @return bool
+	 * @psalm-assert-if-true class-string<controller_interface> $class_name
+	 */
+	protected function is_concrete_controller(string $class_name): bool
+	{
+		if (!class_exists($class_name) || !is_subclass_of($class_name, controller_interface::class))
+		{
+			return false;
+		}
+
+		return !(new \ReflectionClass($class_name))->isAbstract();
+	}
+
+	/**
+	 * Collect static module metadata from a controller_interface class into $fileinfo.
+	 *
+	 * @param array<string, mixed>					$fileinfo
+	 * @param class-string<controller_interface>	$controller_class
+	 * @param string								$module_class
+	 * @param string								$module_filter
+	 * @param string								$service_id
+	 *
+	 * @return void
+	 */
+	protected function collect_controller_info(
+		array &$fileinfo,
+		string $controller_class,
+		string $module_class,
+		string $module_filter = '',
+		string $service_id = ''
+	): void
+	{
+		$info = $controller_class::get_module_info();
+
+		if ($info->module_class !== $module_class)
+		{
+			return;
+		}
+
+		$default_filename = '\\' . ltrim($controller_class, '\\');
+		$main_class = $info->filename !== '' ? $info->filename : $default_filename;
+
+		if ($module_filter !== '' && !$this->matches_module_filter($module_class, $module_filter, $main_class, $controller_class, $service_id))
+		{
+			return;
+		}
+
+		$fileinfo[$main_class] = $info->to_array($default_filename);
+	}
+
+	/**
+	 * Check whether a DI controller matches the requested module filter string.
+	 *
+	 * @param string	$module_class
+	 * @param string	$filter
+	 * @param string	$main_class
+	 * @param string	$service_class
+	 * @param string	$service_id
+	 *
+	 * @return bool
+	 */
+	protected function matches_module_filter(string $module_class, string $filter, string $main_class, string $service_class, string $service_id): bool
+	{
+		$normalized_service = ltrim($service_class, '\\');
+		$normalized_filter = ltrim($filter, '\\');
+		$normalized_main = ltrim($main_class, '\\');
+
+		if (
+			$filter === $main_class
+			|| "{$module_class}_{$filter}" === $main_class
+			|| $normalized_filter === $normalized_main
+			|| ($service_id !== '' && $filter === $service_id)
+			|| $normalized_filter === $normalized_service
+		)
+		{
+			return true;
+		}
+
+		$segments = explode('\\', $normalized_service);
+		$is_core = ($segments[0] === 'phpbb');
+		$suffix = '';
+		for ($i = count($segments) - 1; $i >= 0; $i--)
+		{
+			$suffix = ($suffix === '') ? $segments[$i] : $segments[$i] . '_' . $suffix;
+			if (($is_core || $i < count($segments) - 1) && $normalized_filter === $suffix)
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

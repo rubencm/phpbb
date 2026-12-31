@@ -11,6 +11,7 @@ services:
             - '@language'
             - '@user'
             - '%debug.exceptions%'
+            - '@controller.helper'
         tags:
             - { name: kernel.event_subscriber }
 

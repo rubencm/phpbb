@@ -21,141 +21,42 @@ if (!defined('IN_PHPBB'))
 
 /**
 * Header for acp pages
+*
+* @param string	$page_title		Page title
+* @param bool	$send_headers	Whether headers should be sent by adm_page_header()
+*
+* @return array<string, string>
 */
-function adm_page_header($page_title)
+function adm_page_header($page_title, $send_headers = true)
 {
-	global $config, $user, $template;
-	global $phpbb_root_path, $phpbb_admin_path, $phpEx, $SID, $_SID;
-	global $phpbb_dispatcher, $phpbb_container;
+	global $SID, $_SID, $phpbb_container;
 
-	if (defined('HEADER_INC'))
-	{
-		return;
-	}
+	/** @var \phpbb\controller\helper $controller_helper */
+	$controller_helper = $phpbb_container->get('controller.helper');
 
-	define('HEADER_INC', true);
+	$container_exception = $phpbb_container->hasParameter('container_exception')
+		? $phpbb_container->getParameter('container_exception')
+		: false;
 
-	// A listener can set this variable to `true` when it overrides this function
-	$adm_page_header_override = false;
-
-	/**
-	* Execute code and/or overwrite adm_page_header()
-	*
-	* @event core.adm_page_header
-	* @var	string	page_title			Page title
-	* @var	bool	adm_page_header_override	Shall we return instead of
-	*									running the rest of adm_page_header()
-	* @since 3.1.0-a1
-	*/
-	$vars = array('page_title', 'adm_page_header_override');
-	extract($phpbb_dispatcher->trigger_event('core.adm_page_header', compact($vars)));
-
-	if ($adm_page_header_override)
-	{
-		return;
-	}
-
-	$user->update_session_infos();
-
-	// gzip_compression
-	if ($config['gzip_compress'])
-	{
-		if (@extension_loaded('zlib') && !headers_sent())
-		{
-			ob_start('ob_gzhandler');
-		}
-	}
-
-	$phpbb_version_parts = explode('.', PHPBB_VERSION, 3);
-	$phpbb_major = $phpbb_version_parts[0] . '.' . $phpbb_version_parts[1];
-
-	$template->assign_vars(array(
-		'PAGE_TITLE'			=> $page_title,
-		'USERNAME'				=> $user->data['username'],
-
-		'SID'					=> $SID,
-		'_SID'					=> $_SID,
-		'SESSION_ID'			=> $user->session_id,
-		'ROOT_PATH'				=> $phpbb_root_path,
-		'ADMIN_ROOT_PATH'		=> $phpbb_admin_path,
-		'PHPBB_VERSION'			=> PHPBB_VERSION,
-		'PHPBB_MAJOR'			=> $phpbb_major,
-
-		'U_LOGOUT'				=> append_sid("{$phpbb_root_path}ucp.$phpEx", 'mode=logout&amp;hash=' . generate_link_hash('ucp_logout')),
-		'U_ADM_LOGOUT'			=> append_sid("{$phpbb_admin_path}index.$phpEx", 'action=admlogout&amp;hash=' . generate_link_hash('acp_logout')),
-		'U_ADM_INDEX'			=> append_sid("{$phpbb_admin_path}index.$phpEx"),
-		'U_INDEX'				=> append_sid("{$phpbb_root_path}index.$phpEx"),
-
-		'T_IMAGES_PATH'			=> "{$phpbb_root_path}images/",
-		'T_SMILIES_PATH'		=> "{$phpbb_root_path}{$config['smilies_path']}/",
-		'T_AVATAR_GALLERY_PATH'	=> "{$phpbb_root_path}{$config['avatar_gallery_path']}/",
-		'T_ICONS_PATH'			=> "{$phpbb_root_path}{$config['icons_path']}/",
-		'T_RANKS_PATH'			=> "{$phpbb_root_path}{$config['ranks_path']}/",
-		'T_UPLOAD_PATH'			=> "{$phpbb_root_path}{$config['upload_path']}/",
-
-		'T_FONT_AWESOME_LINK'	=> !empty($config['allow_cdn']) && !empty($config['load_font_awesome_url']) ? $config['load_font_awesome_url'] : "{$phpbb_root_path}assets/css/font-awesome.min.css?assets_version=" . $config['assets_version'],
-
-		'T_ASSETS_VERSION'		=> $config['assets_version'],
-		'T_ASSETS_PATH'			=> "{$phpbb_root_path}assets",
-
-		'ICON_MOVE_UP'				=> '<i class="acp-icon acp-icon-move-up fa-arrow-circle-up fa-fw fas" title="' . $user->lang('MOVE_UP') . '"></i>',
-		'ICON_MOVE_UP_DISABLED'		=> '<i class="acp-icon acp-icon-disabled fa-arrow-circle-up fa-fw fas" title="' . $user->lang('MOVE_UP') . '"></i>',
-		'ICON_MOVE_DOWN'			=> '<i class="acp-icon acp-icon-move-down fa-arrow-circle-down fa-fw fas" title="' . $user->lang('MOVE_DOWN') . '"></i>',
-		'ICON_MOVE_DOWN_DISABLED'	=> '<i class="acp-icon acp-icon-disabled fa-arrow-circle-down fa-fw fas" title="' . $user->lang('MOVE_DOWN') . '"></i>',
-		'ICON_EDIT'					=> '<i class="acp-icon acp-icon-settings fa-gear fa-fw fas" title="' . $user->lang('EDIT') . '"></i>',
-		'ICON_EDIT_DISABLED'		=> '<i class="acp-icon acp-icon-disabled fa-gear fa-fw fas" title="' . $user->lang('EDIT') . '"></i>',
-		'ICON_DELETE'				=> '<i class="acp-icon acp-icon-delete fa-xmark-circle fa-fw fas" title="' . $user->lang('DELETE') . '"></i>',
-		'ICON_DELETE_DISABLED'		=> '<i class="acp-icon acp-icon-disabled fa-xmark-circle fa-fw fas" title="' . $user->lang('DELETE') . '"></i>',
-		'ICON_SYNC'					=> '<i class="acp-icon acp-icon-resync fa-arrows-rotate fa-fw fas" title="' . $user->lang('RESYNC') . '"></i>',
-		'ICON_SYNC_DISABLED'		=> '<i class="acp-icon acp-icon-disabled fa-arrows-rotate fa-fw fas" title="' . $user->lang('RESYNC') . '"></i>',
-
-		'S_USER_ID'				=> $user->data['user_id'],
-		'S_USER_LANG'			=> $user->lang('USER_LANG'),
-		'S_CONTENT_DIRECTION'	=> $user->lang('DIRECTION'),
-		'S_CONTENT_ENCODING'	=> 'UTF-8',
-		'S_CONTENT_FLOW_BEGIN'	=> ($user->lang('DIRECTION')  == 'ltr') ? 'left' : 'right',
-		'S_CONTENT_FLOW_END'	=> ($user->lang('DIRECTION')  == 'ltr') ? 'right' : 'left',
-
-		'CONTAINER_EXCEPTION'	=> $phpbb_container->hasParameter('container_exception') ? $phpbb_container->getParameter('container_exception') : false,
-	));
-
-	// An array of http headers that phpBB will set. The following event may override these.
-	$http_headers = array(
-		// application/xhtml+xml not used because of IE
-		'Content-type' => 'text/html; charset=UTF-8',
-		'Cache-Control' => 'private, no-cache="set-cookie"',
-		'Expires' => gmdate('D, d M Y H:i:s', time()) . ' GMT',
-		'Referrer-Policy' => 'strict-origin-when-cross-origin',
+	return $controller_helper->display_adm_header(
+		(string) $page_title,
+		(bool) $send_headers,
+		(string) ($SID ?? ''),
+		(string) ($_SID ?? ''),
+		$container_exception
 	);
-
-	/**
-	* Execute code and/or overwrite _common_ template variables after they have been assigned.
-	*
-	* @event core.adm_page_header_after
-	* @var	string	page_title			Page title
-	* @var	array	http_headers			HTTP headers that should be set by phpbb
-	*
-	* @since 3.1.0-RC3
-	*/
-	$vars = array('page_title', 'http_headers');
-	extract($phpbb_dispatcher->trigger_event('core.adm_page_header_after', compact($vars)));
-
-	foreach ($http_headers as $hname => $hval)
-	{
-		header((string) $hname . ': ' . (string) $hval);
-	}
-
-	return;
 }
 
 /**
 * Page footer for acp pages
+*
+* @param bool	$copyright_html		Whether copyright HTML should be displayed
+* @param bool	$display_template	Whether to display the body template
+* @param bool	$exit_handler		Whether to call exit_handler()
 */
-function adm_page_footer($copyright_html = true)
+function adm_page_footer($copyright_html = true, $display_template = true, $exit_handler = true)
 {
-	global $db, $config, $template, $user, $auth;
-	global $phpbb_root_path, $phpbb_container;
-	global $phpbb_dispatcher;
+	global $template, $phpbb_container, $phpbb_dispatcher;
 
 	/** @var \phpbb\controller\helper $controller_helper */
 	$controller_helper = $phpbb_container->get('controller.helper');
@@ -180,22 +81,18 @@ function adm_page_footer($copyright_html = true)
 		return;
 	}
 
-	$controller_helper->display_sql_report();
+	$controller_helper->display_adm_footer((bool) $copyright_html);
 
-	$template->assign_vars(array(
-		'DEBUG_OUTPUT'		=> phpbb_generate_debug_output($db, $config, $auth, $user, $phpbb_dispatcher),
-		'TRANSLATION_INFO'	=> (!empty($user->lang['TRANSLATION_INFO'])) ? $user->lang['TRANSLATION_INFO'] : '',
-		'S_COPYRIGHT_HTML'	=> $copyright_html,
-		'CREDIT_LINE'		=> $user->lang('POWERED_BY', '<a href="https://www.phpbb.com/">phpBB</a>&reg; Forum Software &copy; phpBB Limited'),
-		'T_JQUERY_LINK'		=> !empty($config['allow_cdn']) && !empty($config['load_jquery_url']) ? $config['load_jquery_url'] : "{$phpbb_root_path}assets/javascript/jquery-3.7.1.min.js",
-		'S_ALLOW_CDN'		=> !empty($config['allow_cdn']),
-		'VERSION'			=> $config['version'])
-	);
+	if ($display_template)
+	{
+		$template->display('body');
+	}
 
-	$template->display('body');
-
-	garbage_collection();
-	exit_handler();
+	if ($exit_handler)
+	{
+		garbage_collection();
+		exit_handler();
+	}
 }
 
 /**

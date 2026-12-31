@@ -59,18 +59,30 @@ $default = false;
 /** @var \phpbb\controller\helper $controller_helper */
 $controller_helper = $phpbb_container->get('controller.helper');
 
+$run_global_module = function (string $module_name) use ($module_runner, $controller_helper, $phpbb_root_path): object
+{
+	try
+	{
+		return $module_runner->run('ucp', $phpbb_root_path . 'includes/', $module_runner->resolve_module_name('ucp', $module_name), null);
+	}
+	catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface|\phpbb\exception\exception_interface $e)
+	{
+		return $controller_helper->render_exception($e);
+	}
+};
+
 // Basic "global" modes
 switch ($mode)
 {
 	case 'activate':
-		$module_instance = $module_runner->run('ucp', $phpbb_root_path . 'includes/', $module_runner->resolve_module_name('ucp', 'activate'), null);
+		$module_instance = $run_global_module('activate');
 		$module_renderer->display($module_instance, $user->lang['UCP_ACTIVATE']);
 
 		redirect($controller_helper->route('phpbb_index_controller'));
 	break;
 
 	case 'resend_act':
-		$module_instance = $module_runner->run('ucp', $phpbb_root_path . 'includes/', $module_runner->resolve_module_name('ucp', 'resend'), null);
+		$module_instance = $run_global_module('resend');
 		$module_renderer->display($module_instance, $user->lang['UCP_RESEND']);
 	break;
 
@@ -84,12 +96,18 @@ switch ($mode)
 			redirect($controller_helper->route('phpbb_index_controller'));
 		}
 
-		$module_instance = $module_runner->run('ucp', $phpbb_root_path . 'includes/', $module_runner->resolve_module_name('ucp', 'register'), null);
+		$module_instance = $run_global_module('register');
 		$module_renderer->display($module_instance, $user->lang['REGISTER']);
 	break;
 
 	case 'confirm':
-		$module_runner->run('ucp', $phpbb_root_path . 'includes/', $module_runner->resolve_module_name('ucp', 'confirm'), null);
+		$module_instance = $run_global_module('confirm');
+		if ($module_instance instanceof \Symfony\Component\HttpFoundation\Response)
+		{
+			$module_instance->send();
+			garbage_collection();
+			exit_handler();
+		}
 	break;
 
 	case 'login':
@@ -390,15 +408,42 @@ if ($resolved === null)
 }
 
 $active_module = $resolved['module'];
+$is_controller = $module_runner->is_controller('ucp', (string) $active_module['name']);
+
+// Assign module navigation before executing DI controllers (which render their Response directly)
+if ($is_controller)
+{
+	$module_renderer->assign_tpl_vars(
+		append_sid("{$phpbb_root_path}ucp.$phpEx"),
+		$ucp_modules,
+		(int) $active_module['id'],
+		(int) $active_module['parent'],
+		$resolved['parents']
+	);
+}
 
 // Load and execute the relevant module
-$module_instance = $module_runner->run(
-	'ucp',
-	$phpbb_root_path . 'includes/',
-	(string) $active_module['name'],
-	(string) $active_module['mode'],
-	$active_module
-);
+try
+{
+	$module_instance = $module_runner->run(
+		'ucp',
+		$phpbb_root_path . 'includes/',
+		(string) $active_module['name'],
+		(string) $active_module['mode'],
+		$active_module
+	);
+}
+catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface|\phpbb\exception\exception_interface $e)
+{
+	$module_instance = $controller_helper->render_exception($e);
+}
+
+if ($module_instance instanceof \Symfony\Component\HttpFoundation\Response)
+{
+	$module_instance->send();
+	garbage_collection();
+	exit_handler();
+}
 
 if (!empty($module_instance->url_extra))
 {
@@ -406,13 +451,16 @@ if (!empty($module_instance->url_extra))
 }
 
 // Assign data to the template engine for the list of modules
-$module_renderer->assign_tpl_vars(
-	append_sid("{$phpbb_root_path}ucp.$phpEx"),
-	$ucp_modules,
-	(int) $active_module['id'],
-	(int) $active_module['parent'],
-	$resolved['parents']
-);
+if (!$is_controller)
+{
+	$module_renderer->assign_tpl_vars(
+		append_sid("{$phpbb_root_path}ucp.$phpEx"),
+		$ucp_modules,
+		(int) $active_module['id'],
+		(int) $active_module['parent'],
+		$resolved['parents']
+	);
+}
 
 // Generate the page, do not display/query online list
 $module_renderer->display($module_instance, $module_renderer->get_page_title($module_instance));
