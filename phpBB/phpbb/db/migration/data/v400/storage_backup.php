@@ -61,12 +61,4 @@ class storage_backup extends migration
 			['config.add', ['storage\\backup\\config\\path', 'store']],
 		];
 	}
-
-	public function revert_data()
-	{
-		return [
-			['config.remove', ['storage\\backup\\provider']],
-			['config.remove', ['storage\\backup\\config\\path']],
-		];
-	}
 }
