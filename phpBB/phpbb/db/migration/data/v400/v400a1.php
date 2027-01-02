@@ -38,6 +38,7 @@ class v400a1 extends \phpbb\db\migration\migration
 			'\phpbb\db\migration\data\v400\remove_notify_type',
 			'\phpbb\db\migration\data\v400\remove_template_php',
 			'\phpbb\db\migration\data\v400\storage_adapter_local_subfolders_remove',
+			'\phpbb\db\migration\data\v400\storage_track_index',
 			'\phpbb\db\migration\data\v400\add_webpush_options',
 			'\phpbb\db\migration\data\v400\remove_max_img_size',
 			'\phpbb\db\migration\data\v400\hidpi_smilies',
