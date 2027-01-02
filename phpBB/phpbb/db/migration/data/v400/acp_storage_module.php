@@ -34,6 +34,7 @@ class acp_storage_module extends migration
 	{
 		return [
 			'\phpbb\db\migration\data\v400\dev',
+			'\phpbb\db\migration\data\v400\add_storage_permission',
 		];
 	}
 
