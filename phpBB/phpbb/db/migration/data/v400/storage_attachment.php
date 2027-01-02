@@ -34,7 +34,7 @@ class storage_attachment extends migration
 	{
 		return [
 			['config.add', ['storage\\attachment\\provider', local::class]],
-			['config.add', ['storage\\attachment\\config\\path', $this->config['upload_path']]],
+			['config.add', ['storage\\attachment\\config\\path', $this->config['upload_path'] ?: 'files']],
 			['config.remove', ['upload_path']],
 		];
 	}
@@ -42,9 +42,7 @@ class storage_attachment extends migration
 	public function revert_data()
 	{
 		return [
-			['config.remove', ['storage\\attachment\\provider']],
-			['config.remove', ['storage\\attachment\\config\\path']],
-			['config.add', ['upload_path', 'files']],
+			['config.update', ['upload_path', 'files']],
 		];
 	}
 }

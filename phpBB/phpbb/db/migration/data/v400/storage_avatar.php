@@ -34,7 +34,7 @@ class storage_avatar extends migration
 	{
 		return [
 			['config.add', ['storage\\avatar\\provider', local::class]],
-			['config.add', ['storage\\avatar\\config\\path', $this->config['avatar_path']]],
+			['config.add', ['storage\\avatar\\config\\path', $this->config['avatar_path'] ?: 'images/avatars/upload']],
 			['config.remove', ['avatar_path']],
 		];
 	}
@@ -42,9 +42,7 @@ class storage_avatar extends migration
 	public function revert_data()
 	{
 		return [
-			['config.remove', ['storage\\avatar\\provider']],
-			['config.remove', ['storage\\avatar\\config\\path']],
-			['config.add', ['avatar_path', 'images/avatars/upload']],
+			['config.update', ['avatar_path', 'images/avatars/upload']],
 		];
 	}
 }
