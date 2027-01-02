@@ -13,14 +13,24 @@
 
 namespace phpbb\db\migration\data\v400;
 
-use phpbb\db\migration\container_aware_migration;
+use phpbb\db\doctrine\table_helper;
+use phpbb\db\migration\migration;
 
-class storage_track_index extends container_aware_migration
+class storage_track_index extends migration
 {
+	public function effectively_installed()
+	{
+		$storage_table = $this->tables['storage'] ?? $this->table_prefix . 'storage';
+
+		return $this->db_tools->sql_unique_index_exists($storage_table, table_helper::generate_shortname('storage') . '_uidx_storage')
+			|| $this->db_tools->sql_unique_index_exists($storage_table, 'uidx_storage');
+	}
+
 	public static function depends_on()
 	{
 		return [
 			'\phpbb\db\migration\data\v400\storage_track',
+			'\phpbb\db\migration\data\v400\storage_track_deduplicate',
 		];
 	}
 
