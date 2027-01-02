@@ -22,7 +22,7 @@ class storage_track extends container_aware_migration
 
 	public function effectively_installed()
 	{
-		return $this->db_tools->sql_table_exists($this->tables['storage']);
+		return $this->db_tools->sql_table_exists($this->tables['storage'] ?? $this->table_prefix . 'storage');
 	}
 
 	public static function depends_on()
@@ -65,126 +65,279 @@ class storage_track extends container_aware_migration
 	{
 		return [
 			['custom', [[$this, 'track_avatars']]],
+			['custom', [[$this, 'track_group_avatars']]],
 			['custom', [[$this, 'track_attachments']]],
 			['custom', [[$this, 'track_backups']]],
 		];
 	}
 
-	public function track_avatars()
+	public function track_avatars($start = 0)
 	{
-		/** @var file_tracker $file_tracker */
-		$file_tracker = $this->container->get('storage.file_tracker');
+		$start = is_int($start) ? $start : 0;
 
-		$sql = 'SELECT DISTINCT user_avatar
-			FROM ' . USERS_TABLE . "
-			WHERE user_avatar_type = 'avatar.driver.upload'";
-		$result = $this->db->sql_query($sql);
-
-		$files = [];
-		while ($row = $this->db->sql_fetchrow($result))
-		{
-			$avatar_group = false;
-			$filename = $row['user_avatar'];
-
-			if (isset($filename[0]) && $filename[0] === 'g')
-			{
-				$avatar_group = true;
-				$filename = substr($filename, 1);
-			}
-
-			$ext		= substr(strrchr($filename, '.'), 1);
-			$filename	= (int) $filename;
-
-			$filename = $this->config['avatar_salt'] . '_' . ($avatar_group ? 'g' : '') . $filename . '.' . $ext;
-			$files[] = [
-				'file_path' => $filename,
-				'filesize' => @filesize($this->phpbb_root_path . $this->config['storage\\avatar\\config\\path'] . '/' . $filename),
-			];
-
-			if (count($files) >= self::BATCH_SIZE)
-			{
-				$file_tracker->track_files('avatar', $files);
-				$files = [];
-			}
-		}
-
-		if (!empty($files))
-		{
-			$file_tracker->track_files('avatar', $files);
-		}
-
+		$sql = 'SELECT user_id, user_avatar
+			FROM ' . $this->table_prefix . "users
+			WHERE user_avatar_type = 'avatar.driver.upload'
+				AND user_id > " . $start . '
+			ORDER BY user_id ASC';
+		$result = $this->db->sql_query_limit($sql, self::BATCH_SIZE);
+		$rows = $this->db->sql_fetchrowset($result);
 		$this->db->sql_freeresult($result);
+
+		if (empty($rows))
+		{
+			return;
+		}
+
+		$base_dir = $this->get_storage_base_dir('avatar');
+		$files = [];
+		$last_id = $start;
+
+		foreach ($rows as $row)
+		{
+			$last_id = (int) $row['user_id'];
+			$filename = $this->resolve_avatar_filename((string) $row['user_avatar'], false);
+
+			if ($filename === null || isset($files[$filename]))
+			{
+				continue;
+			}
+
+			$this->collect_existing_file($files, $base_dir, $filename);
+		}
+
+		$this->flush_tracked_batch('avatar', $files);
+
+		if (count($rows) === self::BATCH_SIZE)
+		{
+			return $last_id;
+		}
 	}
 
-	public function track_attachments()
+	public function track_group_avatars($start = 0)
 	{
-		/** @var file_tracker $file_tracker */
-		$file_tracker = $this->container->get('storage.file_tracker');
+		$start = is_int($start) ? $start : 0;
 
-		$sql = 'SELECT DISTINCT physical_filename, thumbnail
-			FROM ' . ATTACHMENTS_TABLE;
-		$result = $this->db->sql_query($sql);
-
-		$files = [];
-		while ($row = $this->db->sql_fetchrow($result))
-		{
-			$files[] = [
-				'file_path' => $row['physical_filename'],
-				'filesize' => @filesize($this->phpbb_root_path . $this->config['storage\\attachment\\config\\path'] . '/' . $row['physical_filename']),
-			];
-
-			if ($row['thumbnail'] == 1)
-			{
-				$files[] = [
-					'file_path' => 'thumb_' . $row['physical_filename'],
-					'filesize' => @filesize($this->phpbb_root_path . $this->config['storage\\attachment\\config\\path'] . '/thumb_' . $row['physical_filename']),
-				];
-			}
-
-			if (count($files) >= self::BATCH_SIZE)
-			{
-				$file_tracker->track_files('attachment', $files);
-				$files = [];
-			}
-		}
-
-		if (!empty($files))
-		{
-			$file_tracker->track_files('attachment', $files);
-		}
-
+		$sql = 'SELECT group_id, group_avatar
+			FROM ' . $this->table_prefix . "groups
+			WHERE group_avatar_type = 'avatar.driver.upload'
+				AND group_id > " . $start . '
+			ORDER BY group_id ASC';
+		$result = $this->db->sql_query_limit($sql, self::BATCH_SIZE);
+		$rows = $this->db->sql_fetchrowset($result);
 		$this->db->sql_freeresult($result);
+
+		if (empty($rows))
+		{
+			return;
+		}
+
+		$base_dir = $this->get_storage_base_dir('avatar');
+		$files = [];
+		$last_id = $start;
+
+		foreach ($rows as $row)
+		{
+			$last_id = (int) $row['group_id'];
+			$filename = $this->resolve_avatar_filename((string) $row['group_avatar'], true);
+
+			if ($filename === null || isset($files[$filename]))
+			{
+				continue;
+			}
+
+			$this->collect_existing_file($files, $base_dir, $filename);
+		}
+
+		$this->flush_tracked_batch('avatar', $files);
+
+		if (count($rows) === self::BATCH_SIZE)
+		{
+			return $last_id;
+		}
 	}
 
-	public function track_backups()
+	public function track_attachments($start = 0)
 	{
-		/** @var file_tracker $file_tracker */
-		$file_tracker = $this->container->get('storage.file_tracker');
+		$start = is_int($start) ? $start : 0;
 
-		$sql = 'SELECT DISTINCT filename
-			FROM ' . BACKUPS_TABLE;
-		$result = $this->db->sql_query($sql);
+		$sql = 'SELECT attach_id, physical_filename, thumbnail
+			FROM ' . $this->table_prefix . 'attachments
+			WHERE attach_id > ' . $start . '
+			ORDER BY attach_id ASC';
+		$result = $this->db->sql_query_limit($sql, self::BATCH_SIZE);
+		$rows = $this->db->sql_fetchrowset($result);
+		$this->db->sql_freeresult($result);
 
-		$files = [];
-		while ($row = $this->db->sql_fetchrow($result))
+		if (empty($rows))
 		{
-			$files[] = [
-				'file_path' => $row['filename'],
-				'filesize' => @filesize($this->phpbb_root_path . $this->config['storage\\backup\\config\\path'] . '/' . $row['filename']),
-			];
+			return;
+		}
 
-			if (count($files) >= self::BATCH_SIZE)
+		$base_dir = $this->get_storage_base_dir('attachment');
+		$files = [];
+		$last_id = $start;
+
+		foreach ($rows as $row)
+		{
+			$last_id = (int) $row['attach_id'];
+			$physical_filename = (string) $row['physical_filename'];
+
+			if ($physical_filename === '')
 			{
-				$file_tracker->track_files('backup', $files);
-				$files = [];
+				continue;
+			}
+
+			if (!isset($files[$physical_filename]))
+			{
+				$this->collect_existing_file($files, $base_dir, $physical_filename);
+			}
+
+			if ((int) $row['thumbnail'] === 1)
+			{
+				$thumb_filename = 'thumb_' . $physical_filename;
+				if (!isset($files[$thumb_filename]))
+				{
+					$this->collect_existing_file($files, $base_dir, $thumb_filename);
+				}
 			}
 		}
 
-		if (!empty($files))
+		$this->flush_tracked_batch('attachment', $files);
+
+		if (count($rows) === self::BATCH_SIZE)
 		{
-			$file_tracker->track_files('backup', $files);
+			return $last_id;
+		}
+	}
+
+	public function track_backups($start = 0)
+	{
+		$start = is_int($start) ? $start : 0;
+
+		$sql = 'SELECT backup_id, filename
+			FROM ' . $this->table_prefix . 'backups
+			WHERE backup_id > ' . $start . '
+			ORDER BY backup_id ASC';
+		$result = $this->db->sql_query_limit($sql, self::BATCH_SIZE);
+		$rows = $this->db->sql_fetchrowset($result);
+		$this->db->sql_freeresult($result);
+
+		if (empty($rows))
+		{
+			return;
 		}
 
-		$this->db->sql_freeresult($result);
+		$base_dir = $this->get_storage_base_dir('backup');
+		$files = [];
+		$last_id = $start;
+
+		foreach ($rows as $row)
+		{
+			$last_id = (int) $row['backup_id'];
+			$filename = (string) $row['filename'];
+
+			if ($filename === '' || isset($files[$filename]))
+			{
+				continue;
+			}
+
+			$this->collect_existing_file($files, $base_dir, $filename);
+		}
+
+		$this->flush_tracked_batch('backup', $files);
+
+		if (count($rows) === self::BATCH_SIZE)
+		{
+			return $last_id;
+		}
+	}
+
+	protected function get_storage_base_dir(string $storage_name): string
+	{
+		$path = trim((string) $this->config['storage\\' . $storage_name . '\\config\\path'], '/\\');
+
+		return $this->phpbb_root_path . ($path !== '' ? $path . '/' : '');
+	}
+
+	protected function resolve_avatar_filename(string $avatar, bool $force_group): string|null
+	{
+		if ($avatar === '')
+		{
+			return null;
+		}
+
+		$avatar_group = $force_group;
+		if ($avatar[0] === 'g')
+		{
+			$avatar_group = true;
+			$avatar = substr($avatar, 1);
+		}
+
+		$dot_pos = strrchr($avatar, '.');
+		if ($dot_pos === false || $dot_pos === '.')
+		{
+			return null;
+		}
+
+		$ext = strtolower(substr($dot_pos, 1));
+		$id = (int) $avatar;
+		if ($id <= 0)
+		{
+			return null;
+		}
+
+		return $this->config['avatar_salt'] . '_' . ($avatar_group ? 'g' : '') . $id . '.' . $ext;
+	}
+
+	protected function collect_existing_file(array &$files, string $base_dir, string $file_path): void
+	{
+		$full_path = $base_dir . $file_path;
+		if (!is_file($full_path))
+		{
+			return;
+		}
+
+		$filesize = @filesize($full_path);
+		if ($filesize === false)
+		{
+			return;
+		}
+
+		$files[$file_path] = [
+			'file_path'	=> $file_path,
+			'filesize'	=> $filesize,
+		];
+	}
+
+	protected function flush_tracked_batch(string $storage_name, array $files_by_path): void
+	{
+		if (empty($files_by_path))
+		{
+			return;
+		}
+
+		/** @var file_tracker $file_tracker */
+		$file_tracker = $this->container->get('storage.file_tracker');
+		$storage_table = $this->tables['storage'] ?? $this->table_prefix . 'storage';
+
+		foreach (array_chunk($files_by_path, self::BATCH_SIZE, true) as $chunk)
+		{
+			$sql = 'SELECT file_path
+				FROM ' . $storage_table . "
+				WHERE storage = '" . $this->db->sql_escape($storage_name) . "'
+					AND " . $this->db->sql_in_set('file_path', array_keys($chunk));
+			$result = $this->db->sql_query($sql);
+			while ($row = $this->db->sql_fetchrow($result))
+			{
+				unset($chunk[$row['file_path']]);
+			}
+			$this->db->sql_freeresult($result);
+
+			if (!empty($chunk))
+			{
+				$file_tracker->track_files($storage_name, array_values($chunk));
+			}
+		}
 	}
 }
